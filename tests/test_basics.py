@@ -83,13 +83,13 @@ def test_downloads(env):
     run(client, pid)
     text = client.get(f"/api/pulls/{pid}/download").content.decode("utf-8-sig")
     lines = text.strip().splitlines()
-    assert lines[0] == "email,first_name,last_name,company"
+    assert lines[0] == "email,first_name,last_name,company,lp_email_source,lp_verified_at"   # 2.8.1: for AnavMail
     for line in lines[1:]:
         assert not line.startswith("="), "a cell would run as a spreadsheet formula"
     invalid = [c["email"] for c in db.q("SELECT email FROM contacts WHERE pull_id=? AND email_status='invalid'", (pid,))]
     assert not any(e in text for e in invalid)
     custom = client.get(f"/api/pulls/{pid}/download?columns=company,title").content.decode("utf-8-sig")
-    assert custom.splitlines()[0] == "email,company,title"
+    assert custom.splitlines()[0] == "email,company,title,lp_email_source,lp_verified_at"
     x = client.get(f"/api/pulls/{pid}/download?kind=all&format=xlsx")
     from openpyxl import load_workbook
     wb = load_workbook(io.BytesIO(x.content))

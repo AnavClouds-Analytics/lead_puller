@@ -476,6 +476,8 @@ def download(pid: int, kind: str = "anavmail", format: str = "csv", columns: str
     else:
         cols = exports.parse_columns(columns, [k for k, _, _ in exports.COLUMNS])
         rows, name = exports.all_rows(pid), f"{base}-everything"
+    if kind == "anavmail" and format != "xlsx":            # 2.8.1: for AnavMail's "already verified" check
+        cols = [c for c in cols if c not in exports.ANAVMAIL_TAIL] + exports.ANAVMAIL_TAIL
     if format == "xlsx":
         return _download(exports.to_xlsx(rows, cols), name + ".xlsx",
                          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

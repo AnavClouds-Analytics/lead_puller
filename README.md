@@ -6,6 +6,19 @@ memory of everyone already paid for is copied over automatically (see "Moving fr
 
 One container, one process, one SQLite file. FastAPI + a background pull runner + a single-page UI.
 
+## 2.8.1: AnavMail doesn't pay MillionVerifier twice for guessed emails
+
+The "Download for AnavMail" CSV now always ends with two columns:
+
+- `lp_email_source`: `guessed` when Lead Puller guessed the address and MillionVerifier said valid
+  (otherwise `seamless`, `icypeas`, ...)
+- `lp_verified_at`: when that MillionVerifier check was made (UTC; the real check, never a reused answer)
+
+AnavMail 2.1 and later skip their own MillionVerifier check for a guessed email checked here in the last few days
+(`LEADPULLER_TRUST_DAYS` in AnavMail's .env, default 5). Every Seamless email is still checked by AnavMail.
+Older AnavMail versions just keep the two columns as extra fields. Nothing else changes: no database change,
+no new settings.
+
 ## New in 2.8: faster pulls, several at once
 
 - **Several pulls at the same time** (`MAX_PULLS_AT_ONCE=3` in .env; more wait in line). They all use the same Seamless

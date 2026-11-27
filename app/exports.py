@@ -36,6 +36,11 @@ COLUMNS = [
         {"guessed": "guessed (MillionVerifier: valid)", "seamless": "seamless", "icypeas": "icypeas (verified)",
          "prospeo": "prospeo (verified, before 2.5)", "already": "already had"}.get(c.get("email_source") or "", ""))),
     ("signal", "Signal", lambda c: c.get("signal") or ""),
+    # 2.8.1: always at the end of the AnavMail CSV, so AnavMail 2.1+ doesn't pay MillionVerifier again for a guessed
+    # email checked here in the last few days (older AnavMail versions keep them as ordinary extra columns)
+    ("lp_email_source", "Lead Puller: email source", lambda c: (
+        "guessed" if c.get("email_source") == "guessed" else (c.get("email_source") or ""))),
+    ("lp_verified_at", "Lead Puller: MillionVerifier valid at (UTC)", lambda c: c.get("_mv_ok_at") or ""),
     ("result", "Seamless result", lambda c: c["research_status"]),
     ("note", "Note", lambda c: c["research_message"]),
 ]
@@ -78,7 +83,28 @@ def anavmail_rows(pid):
             continue
         seen.add(e)
         out.append(c)
-    return _signals(pid, out)
+    return _mv_dates(_signals(pid, out))
+
+
+ANAVMAIL_TAIL = ["lp_email_source", "lp_verified_at"]
+
+
+def _mv_dates(rows):
+    """2.8.1: when MillionVerifier said 'valid' for each guessed email (the real check, not a reused answer)."""
+    import datetime as _dt
+    emails = [r["email"].strip().lower() for r in rows if r.get("email_source") == "guessed" and r.get("email")]
+    when = {}
+    for i in range(0, len(emails), 500):
+        chunk = emails[i:i + 500]
+        for v in db.q(f"SELECT email, MAX(at) at FROM verify_log WHERE result='ok' AND COALESCE(cached,0)=0 "
+                      f"AND email IN ({','.join('?' * len(chunk))}) GROUP BY email", chunk):
+            when[v["email"]] = _dt.datetime.fromtimestamp(v["at"], _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out = []
+    for r in rows:
+        r = dict(r)
+        r["_mv_ok_at"] = when.get((r.get("email") or "").strip().lower(), "") if r.get("email_source") == "guessed" else ""
+        out.append(r)
+    return out
 
 
 def _signals(pid, rows):

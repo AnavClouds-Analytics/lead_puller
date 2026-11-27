@@ -547,7 +547,7 @@ def test_signal_goes_into_the_download_and_rerun_keeps_the_list(env):
     run(client, pid)
     r = client.get(f"/api/pulls/{pid}/download?kind=anavmail&columns=email,company,domain,signal,email_source")
     lines = r.text.lstrip("\ufeff").strip().splitlines()
-    assert lines[0] == "email,company,domain,signal,email_source"
+    assert lines[0] == "email,company,domain,signal,email_source,lp_email_source,lp_verified_at"
     for line in lines[1:]:
         dom = line.split(",")[2]
         assert sig[dom] in line
