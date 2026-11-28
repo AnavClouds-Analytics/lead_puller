@@ -262,7 +262,7 @@ async function renderNew(fromId) {
       split: {sizes: p.split_sizes === "even" ? "even" : "order", countries: p.split_countries === "even" ? "even" : "order"}});
     if (p.mode === "companies") { const c = await api(`/api/pulls/${fromId}/companies?all=1`);
       NP.who = "companies"; NP.perCo = p.max_per_company || d.per_company; NP.targetEdited = true;
-      NP.list = await api("/api/companies/check", {body:{items:c.rows.map(r=>({name:r.name, domain:r.domain, signal:r.signal})), per_company:NP.perCo, target:NP.target, include_recent:NP.includeRecent}}); NP.list.file = `the list from pull #${fromId}`; } } catch(e) {} }
+      NP.list = await api("/api/companies/check", {body:{items:c.rows.map(r=>({name:r.name, domain:r.domain, signal:r.signal, signal_type:r.signal_type, signal_date:r.signal_date})), per_company:NP.perCo, target:NP.target, include_recent:NP.includeRecent}}); NP.list.file = `the list from pull #${fromId}`; } } catch(e) {} }
   const accs = META.overview.accounts.filter(a => a.enabled);
   setMain(`<h1>New pull</h1><p class="sub">Pick filters like in Seamless, say how many emails you want, press Start. Nobody you've pulled before, on any account, is pulled or paid for again.</p>
     ${!accs.length ? `<div class="notice warn">No Seamless account yet. <a href="#/accounts">Add your API key</a> first.</div>` : ""}
@@ -360,7 +360,7 @@ function drawWho() {
 }
 function onList() { NP.targetEdited = false; drawList(); drawTarget(); }
 async function refreshList() { if (!NP.list) return; const file = NP.list.file;
-  NP.list = await api("/api/companies/check", {body:{items:NP.list.items.map(i=>({name:i.name, domain:i.domain, signal:i.signal})), per_company:NP.perCo, target:NP.targetEdited?NP.target:0, include_recent:NP.includeRecent}});
+  NP.list = await api("/api/companies/check", {body:{items:NP.list.items.map(i=>({name:i.name, domain:i.domain, signal:i.signal, signal_type:i.signal_type, signal_date:i.signal_date})), per_company:NP.perCo, target:NP.targetEdited?NP.target:0, include_recent:NP.includeRecent}});
   NP.list.file = file; drawList(); }
 function drawList() {
   const L = NP.list, box = $("#coResult"); if (!box) return;

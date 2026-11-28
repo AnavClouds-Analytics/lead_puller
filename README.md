@@ -1,10 +1,25 @@
-# Lead Puller 2.8.0
+# Lead Puller 2.8.2
 
 Pulls contacts in bulk from Seamless.AI for AnavMail, using Seamless's own filters. The tool's main job is to
 **never spend a credit it doesn't have to**. It is a fresh build that replaces Lead Puller 1.x. Your existing
 memory of everyone already paid for is copied over automatically (see "Moving from 1.x").
 
 One container, one process, one SQLite file. FastAPI + a background pull runner + a single-page UI.
+
+## 2.8.2: your list's signals go to AnavMail split up
+
+For a company list with a signal column (Hiring Signal Finder, Funding Finder or your own file), the "Download for
+AnavMail" CSV now also ends with:
+
+- `signal_type`: `Hiring` or `Funding` (from the column the signal came from, or its words), or your own
+  `signal_type` column if the file has one
+- `signal_detail`: the signal itself (the same text as the `signal` column)
+- `signal_date`: the date in the file (`posted_at`, `date`, `funding_date`, `announced` and similar columns),
+  written as YYYY-MM-DD when it can be read; never guessed
+
+AnavMail 2.2 uses them as the strongest reason to write a personal opening. Lists without signals download exactly
+as before. Pulls made earlier get `signal_type` from the signal's words. One small database change (two columns on
+the company list table, added by itself on start; nothing is removed). No new settings.
 
 ## 2.8.1: AnavMail doesn't pay MillionVerifier twice for guessed emails
 

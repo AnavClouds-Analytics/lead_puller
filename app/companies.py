@@ -17,6 +17,45 @@ SIGNAL_COLS = ("signal", "signals", "hiring_signal", "signal_detail", "signal_su
                "job_title", "job", "jobs", "role", "roles", "open_roles", "position", "hiring_for", "funding",
                "funding_round", "round", "latest_funding", "amount", "notes")
 EMAIL_COLS = ("email", "work_email", "contact_email")
+# 2.8.2: the kind and date of the signal, passed on to AnavMail (signal_type, signal_detail, signal_date)
+TYPE_COLS = ("signal_type", "signal_kind", "type_of_signal")      # not "type": that is often the company type
+DATE_COLS = ("signal_date", "date", "posted", "posted_at", "posted_on", "date_posted", "job_posted", "first_seen",
+             "funding_date", "latest_funding_date", "last_funding_date", "round_date", "announced", "announced_on",
+             "announced_date", "date_announced")
+HIRING_COLS = {"hiring_signal", "job_title", "job", "jobs", "role", "roles", "open_roles", "position", "hiring_for"}
+FUNDING_COLS = {"funding", "funding_round", "round", "latest_funding", "amount"}
+
+
+def signal_kind(text, column=""):
+    """'Hiring' / 'Funding' / '' from the column the signal came from, else from its words."""
+    if column in HIRING_COLS:
+        return "Hiring"
+    if column in FUNDING_COLS:
+        return "Funding"
+    t = (text or "").lower()
+    if re.search(r"\b(hiring|job|jobs|role|roles|opening|openings|vacanc\w*|recruit\w*)\b", t):
+        return "Hiring"
+    if re.search(r"\b(fund\w*|raised?|series [a-f]|seed|investment|round|form d)\b", t):
+        return "Funding"
+    return ""
+
+
+def signal_date(v):
+    """A date in the file, as YYYY-MM-DD when it can be read (kept as written otherwise, never guessed)."""
+    import datetime as _dt
+    v = (v or "").strip()[:40]
+    if not v:
+        return ""
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})", v)
+    if m:
+        return m.group(1)
+    for f in ("%m/%d/%Y", "%m/%d/%y", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%Y/%m/%d",
+              "%d-%b-%Y", "%b %Y", "%B %Y"):
+        try:
+            return _dt.datetime.strptime(v, f).date().isoformat()
+        except ValueError:
+            pass
+    return v[:20]
 
 # Company-level filters don't apply: the list decides the companies.
 COMPANY_ONLY = {"industry", "companySize", "companyRevenue", "technologies", "technologiesIsOr", "companyName",
@@ -51,6 +90,8 @@ def parse(text=None, csv_text=None):
         header = [_norm_header(h) for h in next(reader, [])]
         pick = lambda names: next((header.index(n) for n in names if n in header), None)
         iw, iname, isig, iem = pick(WEBSITE_COLS), pick(NAME_COLS), pick(SIGNAL_COLS), pick(EMAIL_COLS)
+        ityp, idate = pick(TYPE_COLS), pick(DATE_COLS)
+        sig_col = header[isig] if isig is not None else ""
         if iw is None and iname is None and iem is None:
             # No header row we recognise: treat the first column as websites.
             rows += [{"name": "", "domain_raw": h, "signal": ""} for h in header[:1]]
@@ -60,7 +101,10 @@ def parse(text=None, csv_text=None):
             raw = get(iw) or (get(iem).split("@")[-1] if get(iem) else "")
             if not (raw or get(iname)):
                 continue
-            rows.append({"name": get(iname), "domain_raw": raw, "signal": get(isig)[:200]})
+            sig = get(isig)[:200]
+            rows.append({"name": get(iname), "domain_raw": raw, "signal": sig,
+                         "signal_type": (get(ityp) or (signal_kind(sig, sig_col) if sig else ""))[:40],
+                         "signal_date": signal_date(get(idate)) if (sig or get(ityp)) else ""})
     for line in (text or "").splitlines():
         line = line.strip().strip(",;")
         if not line:
@@ -96,7 +140,8 @@ def check(rows, skip_recent=True):
     for r in rows:
         d = _domain(r.get("domain_raw") or r.get("domain") or "")
         name = (r.get("name") or "").strip()[:120]
-        item = {"name": name or d, "domain": d, "signal": (r.get("signal") or "").strip()[:200]}
+        item = {"name": name or d, "domain": d, "signal": (r.get("signal") or "").strip()[:200],
+                "signal_type": (r.get("signal_type") or "").strip()[:40], "signal_date": (r.get("signal_date") or "").strip()[:20]}
         if not d:
             item["status"] = "no_website"
         elif d in seen:
@@ -151,8 +196,9 @@ def estimate(n_ready, per_company, target, known_format, catch_all, guessing=Tru
 def save_for_pull(pid, items):
     with db.tx() as c:
         for i, it in enumerate(items):
-            c.execute("INSERT INTO pull_companies(pull_id,idx,name,domain,signal,status) VALUES(?,?,?,?,?,?)",
-                      (pid, i, it["name"], it["domain"], it["signal"], it["status"]))
+            c.execute("INSERT INTO pull_companies(pull_id,idx,name,domain,signal,status,signal_type,signal_date) "
+                      "VALUES(?,?,?,?,?,?,?,?)", (pid, i, it["name"], it["domain"], it["signal"], it["status"],
+                                                 it.get("signal_type") or "", it.get("signal_date") or ""))
 
 
 def ready_domains(pid):

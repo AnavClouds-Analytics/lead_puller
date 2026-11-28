@@ -41,6 +41,10 @@ COLUMNS = [
     ("lp_email_source", "Lead Puller: email source", lambda c: (
         "guessed" if c.get("email_source") == "guessed" else (c.get("email_source") or ""))),
     ("lp_verified_at", "Lead Puller: MillionVerifier valid at (UTC)", lambda c: c.get("_mv_ok_at") or ""),
+    # 2.8.2: your file's signal split up for AnavMail's personal openings (at the end of the AnavMail CSV when the list had signals)
+    ("signal_type", "Signal type", lambda c: c.get("signal_type") or ""),
+    ("signal_detail", "Signal detail", lambda c: c.get("signal") or ""),
+    ("signal_date", "Signal date", lambda c: c.get("signal_date") or ""),
     ("result", "Seamless result", lambda c: c["research_status"]),
     ("note", "Note", lambda c: c["research_message"]),
 ]
@@ -87,6 +91,12 @@ def anavmail_rows(pid):
 
 
 ANAVMAIL_TAIL = ["lp_email_source", "lp_verified_at"]
+SIGNAL_TAIL = ["signal_type", "signal_detail", "signal_date"]
+
+
+def anavmail_tail(rows):
+    """2.8.2: the columns always at the end of the AnavMail CSV; the signal ones only when someone has a signal."""
+    return ANAVMAIL_TAIL + (SIGNAL_TAIL if any(r.get("signal") or r.get("signal_type") for r in rows) else [])
 
 
 def _mv_dates(rows):
@@ -109,14 +119,18 @@ def _mv_dates(rows):
 
 def _signals(pid, rows):
     """Company lists: each person gets their company's signal from your file (e.g. 'Hiring: Salesforce Developer')."""
-    sig = {r["domain"]: r["signal"] for r in db.q("SELECT domain, signal FROM pull_companies WHERE pull_id=? AND "
-                                                    "status='ready'", (pid,))}
+    sig = {r["domain"]: r for r in db.q("SELECT domain, signal, signal_type, signal_date FROM pull_companies "
+                                          "WHERE pull_id=? AND status='ready'", (pid,))}
     if not sig:
         return rows
     for c in rows:
         d = db.norm_domain(c.get("domain"))
         parts = d.split(".") if d else []
-        c["signal"] = next((sig[".".join(parts[i:])] for i in range(len(parts) - 1) if ".".join(parts[i:]) in sig), "")
+        s = next((sig[".".join(parts[i:])] for i in range(len(parts) - 1) if ".".join(parts[i:]) in sig), None) or {}
+        c["signal"], c["signal_type"], c["signal_date"] = s.get("signal") or "", s.get("signal_type") or "", s.get("signal_date") or ""
+        if c["signal"] and not c["signal_type"]:            # pulls made before 2.8.2: the kind from the signal's words
+            from .companies import signal_kind
+            c["signal_type"] = signal_kind(c["signal"])
     return rows
 
 

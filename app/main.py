@@ -288,7 +288,8 @@ async def new_pull(request: Request):
     b = await request.json()
     clist = b.get("companies")
     if clist is not None:
-        clist = [{"name": c.get("name") or "", "domain_raw": c.get("domain") or "", "signal": c.get("signal") or ""}
+        clist = [{"name": c.get("name") or "", "domain_raw": c.get("domain") or "", "signal": c.get("signal") or "",
+              "signal_type": c.get("signal_type") or "", "signal_date": c.get("signal_date") or ""}
                  for c in clist if isinstance(c, dict)]
     pid = engine.create_pull(b.get("name"), b.get("prompt"), b.get("filters") or {}, b.get("target"),
                              b.get("max_credits"), str(b.get("account") or "auto"), b.get("max_per_company"),
@@ -312,7 +313,8 @@ async def companies_check(request: Request):
     """Paste or re-check a list (free): status per company, and the estimate."""
     b = await request.json()
     rows = companies.parse(text=b.get("text") or "")
-    rows += [{"name": c.get("name") or "", "domain_raw": c.get("domain") or "", "signal": c.get("signal") or ""}
+    rows += [{"name": c.get("name") or "", "domain_raw": c.get("domain") or "", "signal": c.get("signal") or "",
+              "signal_type": c.get("signal_type") or "", "signal_date": c.get("signal_date") or ""}
              for c in (b.get("items") or []) if isinstance(c, dict)]
     return _companies_out(companies.check(rows, skip_recent=not b.get("include_recent")), b.get("per_company"),
                           b.get("target"))
@@ -333,7 +335,8 @@ async def companies_upload(file: UploadFile = File(...), per_company: int = 0, t
 @app.get("/api/pulls/{pid}/companies", dependencies=AUTH)
 def pull_companies(pid: int, offset: int = 0, limit: int = 0, q: str = "", all: int = 0):
     if all:
-        return {"rows": db.q("SELECT name, domain, signal, status FROM pull_companies WHERE pull_id=? ORDER BY idx",
+        return {"rows": db.q("SELECT name, domain, signal, signal_type, signal_date, status FROM pull_companies WHERE pull_id=? "
+                             "ORDER BY idx",
                              (pid,))}
     offset, limit = _page(offset, limit)
     return companies.rows_for_pull(pid, offset, limit, q)
@@ -384,7 +387,8 @@ def pull_action(pid: int, action: str):
                                    "for twice).")
         clist = None
         if p.get("mode") == "companies":
-            clist = [{"name": r["name"], "domain_raw": r["domain"], "signal": r["signal"]} for r in
+            clist = [{"name": r["name"], "domain_raw": r["domain"], "signal": r["signal"],
+                      "signal_type": r.get("signal_type") or "", "signal_date": r.get("signal_date") or ""} for r in
                      db.q("SELECT * FROM pull_companies WHERE pull_id=? ORDER BY idx", (pid,)) if r["domain"]]
         new = engine.create_pull(p["name"], p["prompt"], p["filters"], p["target"], p["max_credits"],
                                  p["account_choice"], p["max_per_company"], rerun_of=pid, company_list=clist,
@@ -477,7 +481,8 @@ def download(pid: int, kind: str = "anavmail", format: str = "csv", columns: str
         cols = exports.parse_columns(columns, [k for k, _, _ in exports.COLUMNS])
         rows, name = exports.all_rows(pid), f"{base}-everything"
     if kind == "anavmail" and format != "xlsx":            # 2.8.1: for AnavMail's "already verified" check
-        cols = [c for c in cols if c not in exports.ANAVMAIL_TAIL] + exports.ANAVMAIL_TAIL
+        tail = exports.anavmail_tail(rows)                   # 2.8.2: + the signal columns when the list had signals
+        cols = [c for c in cols if c not in tail] + tail
     if format == "xlsx":
         return _download(exports.to_xlsx(rows, cols), name + ".xlsx",
                          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
