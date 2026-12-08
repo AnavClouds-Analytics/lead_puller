@@ -18,6 +18,11 @@ TERMINAL = {"done", "error", "missing", "duplicate", "not found", "contact-alrea
             "no license or credits available"}
 NOT_CHARGED = {"duplicate", "contact-already-researched", "error"}
 
+# 2.8.3: Seamless's own codes when it won't do an email-only lookup (account locked to Full Contact, email turned off
+# for the organization, or an old plan without per-component pricing). Nothing is charged when it refuses.
+REFUSED_EMAIL_ONLY = ("fullcontactrequired", "component-disabled-for-org", "variable-credits-disabled")
+_RESEARCH_LOCK = threading.Lock()      # one research request at a time, so each one's price can be read on its own
+
 
 class SeamlessError(Exception):
     def __init__(self, message, code=None, status=None):
@@ -100,6 +105,28 @@ def _record_balance(resp, account):
     return bal
 
 
+def _email_only_refused(resp, account):
+    """2.8.3: Seamless refused to look people up for their email only. Never a reason to pay for Full Contact
+    instead: the pull pauses with Seamless's own words."""
+    body = _json(resp)
+    said = _says(resp)
+    text = " ".join(str(v) for v in ([body.get("code"), body.get("error"), said] if isinstance(body, dict) else [said])
+                    if v).lower()
+    hit = next((c for c in REFUSED_EMAIL_ONLY if c in text), None)
+    if not hit and not (resp.status_code == 400 and "researchtype" in text):
+        return None
+    who = account.get("name") or "this account"
+    why = {"fullcontactrequired": f"{who} is locked to Full Contact (6 credits a person)",
+           "component-disabled-for-org": f"email lookups are switched off for {who}'s Seamless organization",
+           "variable-credits-disabled": f"{who}'s Seamless plan doesn't have per-item pricing, so every lookup costs "
+                                        f"Full Contact (6 credits a person)"}.get(hit, f"Seamless won't do email-only "
+                                                                                       f"lookups for {who}")
+    return SeamlessError(f"Seamless refused an email-only lookup: {why}" + (f" (Seamless said: “{said}”)" if said else "")
+                         + ". Nothing was charged. In Seamless, set Settings → Company Settings → Contact Management → "
+                           "Contact Data to Emails only for this user (and unlock it), or ask Seamless support to enable "
+                           "email-only API lookups, then press Resume.", code="emailOnlyRefused", status=resp.status_code)
+
+
 def _request(method, path, endpoint, *, account, json=None, params=None, retries=6, safe_to_retry=True):
     """safe_to_retry=False for research: if Seamless errors or times out after receiving the request we can't
     know whether it charged, so the call is never resent automatically (code 'unconfirmed')."""
@@ -135,6 +162,10 @@ def _request(method, path, endpoint, *, account, json=None, params=None, retries
                 raise SeamlessError(f"Seamless server error ({st}).", code="server", status=st)
             SLEEP(min(2 ** attempt, 30))
             continue
+        if st in (400, 403) and endpoint == "research_contacts":
+            refused = _email_only_refused(resp, account)
+            if refused:
+                raise refused
         if st in (401, 403):
             said = _says(resp)
             why = ("the key is wrong, incomplete or was replaced in Seamless" if st == 401 else
@@ -176,8 +207,14 @@ def lookup_location(text, types, account, limit=10):
     return _json(resp).get("data") or []
 
 
+def search_credits(rows):
+    """What a search page costs: Seamless charges 1 credit per 50 results returned (2.8.3: was counted as 1 per 10,
+    5 times too high); empty pages are free."""
+    return math.ceil(rows / max(1, cfg.SEAMLESS_SEARCH_ROWS_PER_CREDIT)) if rows else 0
+
+
 def search_contacts(body, limit, next_token, account, pull_id=None, note="search page"):
-    """One page of contact search. Seamless charges 1 credit per 10 rows returned (rounded up)."""
+    """One page of contact search. Seamless charges 1 credit per 50 rows returned (rounded up)."""
     payload = dict(body)
     payload["limit"] = int(limit)
     if next_token:
@@ -186,20 +223,56 @@ def search_contacts(body, limit, next_token, account, pull_id=None, note="search
     data = _json(resp)
     rows = data.get("data") or []
     sup = data.get("supplementalData") or {}
-    credits = math.ceil(len(rows) / 10) if rows else 0
+    credits = search_credits(len(rows))
     if credits:
         db.log_credits(pull_id, account.get("id"), "search", credits, balance_of(resp), f"{note}, {len(rows)} rows")
     return rows, sup, credits
 
 
-def research_contacts(search_result_ids, account, pull_id=None):
-    """Submit searchResultIds for research (1 credit each). Returns requestIds (same order as sent)."""
-    body = {"searchResultIds": list(search_result_ids)}
-    resp = _request("POST", "/contacts/research", "research_contacts", json=body, safe_to_retry=False, account=account)
+def _research(body, account, pull_id, note, price):
+    """2.8.3: one research request, asking Seamless for the email only (1 credit a person, never the phone), with
+    Seamless's real balance read just before and right after, so the real price of every person is known.
+
+    The ledger gets what was asked for (1 a person); if Seamless took more, the extra is logged too, as
+    'extra', so every total (credits used, cost per email, the pull's max, the monthly budget) shows what Seamless
+    really took, and price['too_much'] tells the pull to pause."""
+    if cfg.SEAMLESS_EMAIL_ONLY:
+        body = dict(body, researchTypes=["email"])
+    price = price if price is not None else {}
+    with _RESEARCH_LOCK:
+        before = None
+        if cfg.SEAMLESS_PRICE_CHECK:
+            try:
+                before = test_connection(account)          # free: the live balance right before
+            except SeamlessError:
+                before = None
+        price["before"] = before if before is not None else account.get("balance")
+        resp = _request("POST", "/contacts/research", "research_contacts", json=body, safe_to_retry=False,
+                        account=account)
     ids = _json(resp).get("requestIds") or []
-    if ids:
-        db.log_credits(pull_id, account.get("id"), "research", len(ids), balance_of(resp), f"research {len(ids)} people")
+    after = balance_of(resp)
+    n = len(ids)
+    charged = before - after if (before is not None and after is not None) else None
+    price.update(n=n, after=after, charged=charged, too_much=False,
+                 per_person=round(charged / n, 2) if (charged is not None and n) else None)
+    if n:
+        db.log_credits(pull_id, account.get("id"), "research", n, after, note.format(n=n))
+        limit = n * max(1.0, cfg.SEAMLESS_MAX_PER_PERSON) + PRICE_SLACK
+        if charged is not None and charged > limit:
+            extra = charged - n
+            db.log_credits(pull_id, account.get("id"), "extra", extra, after,
+                           f"Seamless took {charged:,} credits for {n} people ({charged / n:.1f} a person), "
+                           f"{extra:,} more than asked")
+            price["too_much"] = True
     return ids
+
+
+PRICE_SLACK = 3     # a few credits of leeway (another tool or a person using the same Seamless user at that moment)
+
+
+def research_contacts(search_result_ids, account, pull_id=None, price=None):
+    """Submit searchResultIds for research (1 credit each, email only). Returns requestIds (same order as sent)."""
+    return _research({"searchResultIds": list(search_result_ids)}, account, pull_id, "research {n} people", price)
 
 
 def poll_research(request_ids, account):
@@ -232,12 +305,7 @@ def clue_for(c):
     return out
 
 
-def research_clues(clues, account, pull_id=None):
-    """Research people by LinkedIn / name + company (1 credit each). Returns requestIds (same order as sent)."""
-    body = {"contacts": list(clues), "isJobChange": False}
-    resp = _request("POST", "/contacts/research", "research_contacts", json=body, safe_to_retry=False, account=account)
-    ids = _json(resp).get("requestIds") or []
-    if ids:
-        db.log_credits(pull_id, account.get("id"), "research", len(ids), balance_of(resp),
-                       f"look up {len(ids)} people from your file")
-    return ids
+def research_clues(clues, account, pull_id=None, price=None):
+    """Research people by LinkedIn / name + company (1 credit each, email only). Returns requestIds (same order)."""
+    return _research({"contacts": list(clues), "isJobChange": False}, account, pull_id,
+                     "look up {n} people from your file", price)

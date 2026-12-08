@@ -188,7 +188,8 @@ def estimate(n_ready, per_company, target, known_format, catch_all, guessing=Tru
     else:
         paid_low = paid_high = t
     checks = max(0, round((t - learners) * 0.5)) if guessing else 0
-    return {"target": t, "search_low": max(1, -(-int(rows_low) // 10)), "search_high": max(1, -(-int(rows_high) // 10)),
+    unit = max(1, cfg.SEAMLESS_SEARCH_ROWS_PER_CREDIT)                   # 2.8.3: 1 credit per 50 people shown
+    return {"target": t, "search_low": max(1, -(-int(rows_low) // unit)), "search_high": max(1, -(-int(rows_high) // unit)),
             "research_without": t, "research_low": paid_low, "research_high": paid_high, "checks": checks,
             "guessing": guessing}
 

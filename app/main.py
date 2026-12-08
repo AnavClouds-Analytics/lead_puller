@@ -211,7 +211,8 @@ def _pull_out(pid):
         raise HTTPException(404, "Pull not found.")
     st = engine.counts(pid)
     spend_s = db.pull_spend(pid, "search")
-    spend_r = db.pull_spend(pid, "research")
+    spend_x = db.pull_spend(pid, "extra")            # 2.8.3: what Seamless took above the email-only price
+    spend_r = db.pull_spend(pid, "research") + spend_x
     skips = db.q("""SELECT COALESCE(skip_kind,'other') kind, MIN(skip_reason) example, COUNT(*) n FROM contacts
                     WHERE pull_id=? AND state='skipped' GROUP BY 1 ORDER BY n DESC""", (pid,))
     no_email = db.q1("""SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND submitted_at IS NOT NULL AND
@@ -271,7 +272,7 @@ def _pull_out(pid):
                    "WHERE pull_id=?", (pid,))
         p["companies"] = {"total": cs["n"], "ready": cs["r"] or 0}
     p.update({"guessing": guessing, "stats": {**st, "no_email": no_email, "search_credits": spend_s, "research_credits": spend_r,
-                        "credits": spent, "per_email": round(spent / emails, 2) if emails else None,
+                        "extra_credits": spend_x, "credits": spent, "per_email": round(spent / emails, 2) if emails else None,
                         "hit_rate": round(hit * 100), "late": db.q1(
                             "SELECT COUNT(*) n FROM research_requests WHERE pull_id=? AND gave_up=1", (pid,))["n"],
                         "oldest_pending_at": oldest, "skips": skips,

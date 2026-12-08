@@ -1,7 +1,7 @@
 """A deliberately awkward fake Seamless.AI v1 API, for money and data-safety tests.
 
-It charges exactly as Seamless's docs describe (search: 1 credit per 10 rows returned; research: 1 per person
-sent, people already researched in that Seamless organization are 'duplicate' and free) and keeps its own books
+It charges exactly as Seamless's docs describe (search: 1 credit per 50 rows returned; research: 1 for the email
+and 5 for the phone per person sent, the phone only if asked for or if the user's Contact Data is Full Contact, people already researched in that Seamless organization are 'duplicate' and free) and keeps its own books
 per API key, so tests can compare what the tool thinks it spent with what was really charged.
 It misbehaves on purpose: shuffled / partial / duplicated poll answers, rows without searchResultId, 429s,
 500s, timeouts after charging, expired paging tokens, short pages when credits run low, another account's
@@ -137,6 +137,12 @@ class FakeSeamless:
         self.drop_sid = False                  # every poll answer without searchResultId
         self.leak_domains = False
         self.clue_lookups = 0
+        # 2.8.3: what each key's Seamless user is set to, and how Seamless treats researchTypes
+        self.contact_data = {}                 # key -> "full" (default: email + phone, 6 credits) | "email"
+        self.ignore_research_types = set()     # keys where Seamless charges Full Contact whatever it's asked
+        self.refuse_email_only = {}            # key -> Seamless's error code (403) for an email-only request
+        self.research_bodies = []              # (key, body) of every research request
+        self.extra_spend = {}                  # key -> credits to take on the next research (someone else using it)
 
     # ------------------------------------------------------------------ accounts / books
     def add_key(self, key, balance):
@@ -157,6 +163,8 @@ class FakeSeamless:
 
     def charge(self, kind, n):
         self.pools[self.pool_key()] -= n
+        if kind == "outside":                   # spent by someone else on the same Seamless user, not this tool
+            return
         self.charged_by_key[self.cur] = self.charged_by_key.get(self.cur, 0) + n
         self.charges.append((self.cur, kind, n))
 
@@ -268,7 +276,7 @@ class FakeSeamless:
         if self.balance_of(self.cur) < 1:
             return self._resp(422, {"code": "insufficientCredits", "msg": "no credits"})
         limit = int(body.get("limit") or 50)
-        limit = min(limit, 100, self.balance_of(self.cur) * 10)     # shortened to what the balance can pay for
+        limit = min(limit, 100, self.balance_of(self.cur) * 50)     # shortened to what the balance can pay for
         page = pool[start:start + limit]
         self.search_n += 1
         rows = []
@@ -278,7 +286,7 @@ class FakeSeamless:
             self.sid_key[sid] = self.cur
             rows.append(self.row(p, sid))
         if rows:
-            self.charge("search", -(-len(rows) // 10))
+            self.charge("search", -(-len(rows) // 50))
         more = start + len(page) < len(pool)
         tok = base64.b64encode(json.dumps({"k": skey, "o": start + len(page), "t": self.clock(),
                                            "key": self.cur}).encode()).decode() if more else None
@@ -302,12 +310,28 @@ class FakeSeamless:
                 (p["company"].lower() == co or (p["domain"] and p["domain"].split(".")[0] == co.replace(" ", "")))]
         return hits[0]["pid"] if len(hits) == 1 else None
 
+    def price(self, body):
+        """2.8.3: credits a person, as Seamless prices researchTypes: 1 for the email, 5 for the phone. Not given =
+        the user's Contact Data setting (Full Contact unless set to Emails only)."""
+        types = body.get("researchTypes")
+        if self.cur in self.ignore_research_types or not types:
+            types = ["email"] if self.contact_data.get(self.cur) == "email" and self.cur not in \
+                self.ignore_research_types else ["email", "phone"]
+        return (1 if "email" in types else 0) + (5 if "phone" in types else 0)
+
+    def refused(self, body):
+        code = self.refuse_email_only.get(self.cur)
+        if code and body.get("researchTypes") and "phone" not in body["researchTypes"]:
+            return self._resp(403, {"code": code, "message": f"{code}: requested research components not allowed"})
+        return None
+
     def research_clues(self, body):
         clues = body.get("contacts") or []
         self.clue_lookups += len(clues)
         done = self.researched_in(self.org())
         found = [self._find_clue(c) for c in clues]
-        cost = sum(1 for pid in found if pid is None or pid not in done)
+        each = self.price(body)
+        cost = each * sum(1 for pid in found if pid is None or pid not in done)
         if self.balance_of(self.cur) < cost:
             return self._resp(422, {"code": "insufficientCredits", "msg": "no credits"})
         ids = []
@@ -315,7 +339,7 @@ class FakeSeamless:
             rid = f"r{len(self.requests)}c{self.rnd.randint(100, 999)}"
             dup = pid is not None and pid in done
             if not dup:
-                self.charge("research", 1)          # a lookup from your file costs 1 credit, found or not
+                self.charge("research", each)       # a lookup from your file is charged, found or not
                 if pid is not None:
                     done[pid] = done.get(pid, 0) + 1
             self.requests[rid] = {"sid": None, "pid": pid, "dup": dup, "polls": 0, "clue": True,
@@ -326,6 +350,12 @@ class FakeSeamless:
 
     def research(self, request):
         body = json.loads(request.content)
+        self.research_bodies.append((self.cur, body))
+        no = self.refused(body)
+        if no is not None:
+            return no
+        if self.extra_spend.get(self.cur):
+            self.charge("outside", self.extra_spend.pop(self.cur))     # someone else used this Seamless user
         if body.get("contacts") is not None:
             return self.research_clues(body)
         sids = body.get("searchResultIds") or []
@@ -341,7 +371,8 @@ class FakeSeamless:
             return self._resp(400, {"message": f"{len(foreign)} searchResultIds not found for this account"})
         done = self.researched_in(self.org())
         new = [s for s in sids if self.sid_to_pid.get(s) is not None and self.sid_to_pid[s] not in done]
-        if self.balance_of(self.cur) < len(new):
+        each = self.price(body)
+        if self.balance_of(self.cur) < len(new) * each:
             return self._resp(422, {"code": "insufficientCredits", "msg": "no credits"})
         ids = []
         for sid in sids:
@@ -349,7 +380,7 @@ class FakeSeamless:
             rid = f"r{len(self.requests)}x{self.rnd.randint(100, 999)}"
             dup = pid in done
             if pid is not None and not dup:
-                self.charge("research", 1)
+                self.charge("research", each)
                 done[pid] = done.get(pid, 0) + 1
             self.requests[rid] = {"sid": sid, "pid": pid, "dup": dup, "polls": 0,
                                   "need": self.rnd.randint(1, 4) if self.chaos_poll else 1}

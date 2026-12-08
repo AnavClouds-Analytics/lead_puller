@@ -5,7 +5,7 @@ Stored per pull as {"jobTitle": {"in": [...], "out": [...]}, "titlesExactMatch":
 How an Exclude is applied, cheapest first:
   seamless    Seamless leaves them out itself ("-value"): no credits at all.
   complement  Exclude from a fixed list = include every other value, so Seamless leaves them out: no credits.
-  tool        Seamless can't exclude this; the tool skips them when the page arrives (0.1 credit to see each,
+  tool        Seamless can't exclude this; the tool skips them when the page arrives (0.02 credit to see each,
               never researched).
   none        Can't be excluded through the API (the box is greyed out).
 """

@@ -317,8 +317,15 @@ Rollback: stop 2.0 and start the old folder again. 1.x's database was never chan
 
 ## How credits are saved
 
-Seamless charges 1 credit per 10 search rows and 1 credit per person researched (the research call is the one
-that gets the email). Here is how Lead Puller avoids paying:
+Seamless charges 1 credit per 50 search results and, for each person researched, 1 credit for the email and 5 for
+the phone (the research call is the one that gets the email). Here is how Lead Puller avoids paying:
+
+- **Email only, never the phone (2.8.3).** Every lookup asks Seamless for the email only, so it costs 1 credit a
+  person whatever each Seamless user's Contact Data setting says. Seamless's real balance is read right before and
+  after every lookup; the first lookup of a pull on each account is a test of 10 people, and the pull pauses
+  (with the reason) if a person costs more than 2 credits. If Seamless refuses an email-only lookup, the pull
+  pauses instead of paying for Full Contact. Settings: SEAMLESS_EMAIL_ONLY, SEAMLESS_PRICE_CHECK,
+  SEAMLESS_MAX_PER_PERSON, SEAMLESS_TEST_BATCH, SEAMLESS_SEARCH_ROWS_PER_CREDIT.
 
 - **Shared memory across accounts.** Everyone researched with any key is remembered by email, LinkedIn slug
   and name+company. Nobody found with one Seamless account is ever paid for with another account. People

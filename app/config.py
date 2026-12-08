@@ -2,7 +2,7 @@
 .env and running `docker compose up -d` is all it takes. Nothing here needs a code change."""
 import os
 
-APP_VERSION = "2.8.2"
+APP_VERSION = "2.8.3"
 
 # (name, default, type, group, what it does). Order = order on the Settings page and in .env.example.
 SETTINGS = [
@@ -52,6 +52,19 @@ SETTINGS = [
      "If fewer than this % of that first batch have an email, the pull pauses and asks before spending more (0 = off)"),
     ("EXPECTED_EMAIL_RATE", "80", "int", "Saving credits",
      "% of researched people expected to have an email, until your own history says otherwise"),
+
+    ("SEAMLESS_EMAIL_ONLY", "1", "bool", "Seamless charges",
+     "2.8.3: every Seamless lookup asks for the email only (1 credit a person), never the phone (5 more), whatever "
+     "each Seamless user's Contact Data setting says"),
+    ("SEAMLESS_PRICE_CHECK", "1", "bool", "Seamless charges",
+     "Read Seamless's real balance right before and after every lookup, to see what it really charged (free)"),
+    ("SEAMLESS_MAX_PER_PERSON", "2", "float", "Seamless charges",
+     "Pause the pull if Seamless charges more than this many credits a person (email only should be 1)"),
+    ("SEAMLESS_TEST_BATCH", "10", "int", "Seamless charges",
+     "The first lookup of every pull, on every Seamless account (and after each Resume of a price pause), is only "
+     "this many people, so a wrong price costs a few credits, not thousands (0 = off)"),
+    ("SEAMLESS_SEARCH_ROWS_PER_CREDIT", "50", "int", "Seamless charges",
+     "Seamless charges 1 credit per this many people a search shows (its docs: 1 per 50 results)"),
 
     ("EMAIL_GUESSING", "1", "bool", "Email guessing",
      "Before paying Seamless for a person, guess their email from their company's known format and check it with "

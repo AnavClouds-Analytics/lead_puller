@@ -2,14 +2,16 @@
 so a restart continues exactly where it was.
 
 Where credits go, and how each is saved:
-  search    1 credit per 10 people Seamless shows (including people the tool then skips).
+  search    1 credit per 50 people Seamless shows (including people the tool then skips).
             - pages are sized to what's still needed, never bigger;
             - each search is split by company size, and every slice remembers where it stopped, per account,
               so a re-run never pays to see the same pages again;
             - a fully scanned slice is later asked only for people updated since then (FRESH_RESCAN);
             - a slice where new people have become expensive is left for later (MOVE_ON_*);
             - people found but not needed are kept ("banked") and used first next time, without searching.
-  research  1 credit per person sent.
+  research  1 credit per person sent (2.8.3: the email only, never the phone; the real price is read from
+            Seamless's balance on every lookup, the first lookup on each account is a small test, and the pull
+            pauses if a person costs more than SEAMLESS_MAX_PER_PERSON).
             - email guessing first: where a company's email format is known from a real email, the address is
               built and checked with MillionVerifier; only a "valid" answer is used (no Seamless credit), anything
               else is paid for in Seamless as usual. At a new company one person is paid for first to learn the
@@ -112,6 +114,8 @@ def resume(pid):
         raise PullError("Spending is switched off (SPENDING_ENABLED=0 in .env).")
     slots = max(1, cfg.MAX_PULLS_AT_ONCE)
     busy = db.q1("SELECT COUNT(*) n FROM pulls WHERE status='running' AND id!=?", (pid,))["n"]
+    if p["pause_kind"] == "price":
+        _price_reset(pid)                          # 2.8.3: after a price pause, start again with a small test lookup
     db.update_pull(pid, status="running" if p["started_at"] and busy < slots else "queued", pause_kind=None, error=None,
                    errors_in_row=0,
                    rate_ack=1 if p["pause_kind"] == "low_rate" else p["rate_ack"])
@@ -446,7 +450,7 @@ def _slice_body(p, sl):
         body["companySize"] = json.loads(sv) if sv.startswith("[") else [sv]
     elif cfg.SLICE_BY_COMPANY_SIZE:
         # The catch-all: no size filter at all (people with no size on record). Sizes already covered by the
-        # other slices show up again here, are skipped (already pulled) and cost 0.1 each to see, so this
+        # other slices show up again here, are skipped (already pulled) and cost 0.02 each to see, so this
         # slice only runs last and is watched by the same move-on rule.
         pass
     return body
@@ -840,7 +844,7 @@ def _search(p, sl, want_people, hit):
     keep = _keep_rate(pid, sl, scan)
     limit = min(cfg.PAGE_SIZE, max(10, _ceil10(want_people / keep * 1.15)))
     if room is not None:
-        limit = min(limit, room * 10)
+        limit = min(limit, room * max(1, cfg.SEAMLESS_SEARCH_ROWS_PER_CREDIT))    # 2.8.3: 1 credit per 50 shown
     limit = max(1, int(limit))
     try:
         rows, sup, credits = seamless.search_contacts(body, limit, token, acct, pid,
@@ -1417,17 +1421,79 @@ def _apply_guess(c, email, note, how="format"):
     guess.learn(c["first_name"], c["last_name"], email, c["domain"], "guess")
 
 
+# ---------------------------------------------------------------- 2.8.3: what Seamless really charges a person
+def _price_key(pid, aid):
+    return f"price_ok:{int(pid)}:{int(aid or 0)}"
+
+
+def _price_known(pid, aid):
+    """This pull has already seen this account charge the right price (so lookups go out in full batches)."""
+    return bool(db.get_meta(_price_key(pid, aid)))
+
+
+def _price_reset(pid):
+    db.x("DELETE FROM meta WHERE k LIKE ?", (f"price_ok:{int(pid)}:%",))
+
+
+def _test_batch(p, acct, people):
+    """The first lookup of a pull on an account is a small test: a wrong price costs a few credits, not thousands."""
+    n = cfg.SEAMLESS_TEST_BATCH
+    if n > 0 and not _price_known(p["id"], acct["id"]) and len(people) > n:
+        return people[:n]
+    return people
+
+
+def _price_checked(p, acct, price):
+    """After a lookup: pause the pull if Seamless took more than the email-only price, else remember it's fine."""
+    pid = p["id"]
+    if price.get("too_much"):
+        _price_reset(pid)
+        name = acct.get("name") or "this account"
+        db.update_pull(pid, status="paused", pause_kind="price", error=(
+            f"Paused: Seamless charged {price['charged']:,} credits for {price['n']} people on {name} "
+            f"({price['per_person']} a person) instead of 1 a person for the email only. Usually this means the "
+            f"Seamless user is set to Full Contact (email + phone, 6 credits): in Seamless, log in as {name} → "
+            f"Settings → Company Settings → Contact Management → Contact Data → Emails only (as the owner, turn on "
+            f"'Lock settings for entire org'). Then press Resume: the next lookup is a test of "
+            f"{max(1, cfg.SEAMLESS_TEST_BATCH)} people. The people already paid for still come back."))
+        import logging
+        logging.warning("pull %s paused: Seamless charged %s a person on %s", pid, price["per_person"], name)
+        return
+    if price.get("n"):
+        db.set_meta(_price_key(pid, acct["id"]), {"at": NOW(), "per_person": price.get("per_person")})
+
+
+def _price_refused(p, err):
+    _price_reset(p["id"])
+    db.update_pull(p["id"], status="paused", pause_kind="price", error=f"Paused: {err}")
+
+
 def _send(p, acct, people):
+    """2.8.3: when this pull hasn't seen this account's price yet, the first few people go alone as a test; the rest
+    follow straight away only if Seamless charged the email-only price for them."""
+    if any(not c["sid"] for c in people):
+        people = [c for c in people if not c["sid"]]
+    first = _test_batch(p, acct, people)
+    _send_now(p, acct, first)
+    rest = people[len(first):]
+    if rest and _price_known(p["id"], acct["id"]) and (db.get_pull(p["id"]) or {}).get("status") == "running":
+        _send_now(p, acct, rest)
+
+
+def _send_now(p, acct, people):
     pid = p["id"]
     if any(not c["sid"] for c in people):
         return _send_clues(p, acct, [c for c in people if not c["sid"]])
     sids = [c["sid"] for c in people]
     before = accounts.get(acct["id"])["balance"]
+    price = {}
     try:
-        rids = seamless.research_contacts(sids, acct, pid)
+        rids = seamless.research_contacts(sids, acct, pid, price=price)
     except seamless.SeamlessError as e:
+        if e.code == "emailOnlyRefused":
+            return _price_refused(p, e)
         if e.code == "unconfirmed":
-            return _unconfirmed(p, acct, people, before, e)
+            return _unconfirmed(p, acct, people, price.get("before", before), e)
         if e.code == "insufficientCredits":
             seamless.test_connection(acct)
             return
@@ -1450,6 +1516,7 @@ def _send(p, acct, people):
     for c in people:
         memory.remember(db.person_keys(c["name"], c["company"], c["li_url"], c["row_email"]), "pull", pid,
                         acct["id"], "pending")
+    _price_checked(p, acct, price)
 
 
 def _unconfirmed(p, acct, people, before, err):
@@ -1513,11 +1580,15 @@ def _send_clues(p, acct, people):
     The answers come back without a search ID; each is checked to be the same person before it's used."""
     pid = p["id"]
     clues = [seamless.clue_for(c) for c in people]
+    before = accounts.get(acct["id"])["balance"]
+    price = {}
     try:
-        rids = seamless.research_clues(clues, acct, pid)
+        rids = seamless.research_clues(clues, acct, pid, price=price)
     except seamless.SeamlessError as e:
+        if e.code == "emailOnlyRefused":
+            return _price_refused(p, e)
         if e.code == "unconfirmed":
-            return _unconfirmed(p, acct, people, accounts.get(acct["id"])["balance"], e)
+            return _unconfirmed(p, acct, people, price.get("before", before), e)
         if e.code == "insufficientCredits":
             seamless.test_connection(acct)
             return
@@ -1541,6 +1612,7 @@ def _send_clues(p, acct, people):
     for c in people:
         memory.remember(db.person_keys(c["name"], c["company"], c["li_url"], c["row_email"]), "pull", pid,
                         acct["id"], "pending")
+    _price_checked(p, acct, price)
 
 
 def _enrich_without_seamless(pid, why, account_id=None):
