@@ -119,6 +119,8 @@ MIGRATIONS["pull_slices"] = [("grp", "TEXT"), ("country_value", "TEXT")]
 MIGRATIONS["prospeo"] = [("pause_reason", "TEXT"), ("limits_json", "TEXT"), ("last_call_at", "REAL DEFAULT 0")]
 # 2.8.2: the kind and date of each company's signal (from your file), for AnavMail's personal openings
 MIGRATIONS["pull_companies"] = [("signal_type", "TEXT DEFAULT ''"), ("signal_date", "TEXT DEFAULT ''")]
+# 2.8.4: MillionVerifier's balance by credit type (credits, bulk_credits, renewing_credits), as it last reported it
+MIGRATIONS["verifier"] = [("credits_json", "TEXT"), ("pause_reason", "TEXT")]
 
 _local = threading.local()
 _path = None

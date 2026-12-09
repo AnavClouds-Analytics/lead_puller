@@ -761,13 +761,15 @@ function drawVerifier(mv) {
   const box = $("#mvCard"); if (!box) return;
   const paused = mv.paused_until && mv.paused_until*1000 > Date.now();
   const badge = !mv.has_key ? '<span class="badge">Not set up</span>' : !mv.guessing_on ? '<span class="badge">Off in .env</span>' : !mv.enabled ? '<span class="badge">Switched off</span>'
+    : paused && mv.pause_reason==="credits" ? '<span class="badge b-bad">Out of credits</span>'
     : mv.last_error ? '<span class="badge b-bad">Problem</span>' : paused ? '<span class="badge b-warn">Paused</span>' : '<span class="badge b-ok">Working</span>';
   box.innerHTML = `<div class="row between" style="margin-bottom:10px"><h2 style="margin:0">MillionVerifier <span class="small muted" style="font-weight:500">· for email guessing</span></h2>${badge}</div>
     <p class="small muted" style="margin:0 0 12px">Where a company's email format is known, Lead Puller builds the address (only full-name formats like john.smith@) and checks it here first. Only a "valid" answer is used; anything else is paid for in Seamless as usual. The same key AnavMail uses works here.</p>
     ${mv.last_error ? `<div class="notice bad small">${esc(mv.last_error)}</div>` : ""}
+    ${paused && mv.pause_reason==="credits" ? `<div class="notice bad small">MillionVerifier refused a check for lack of credits, so guessing is paused and people are paid for in Seamless. Top up MillionVerifier (or check this key is the account with the credits), then click Check balance: guessing comes back on by itself when the balance goes up.</div>` : ""}
     ${!mv.guessing_on ? `<div class="notice warn small">EMAIL_GUESSING=0 in .env: guessing is off for every pull.</div>` : ""}
     ${mv.has_key ? `<div class="kv"><span>API key</span><span><code>${esc(mv.key)}</code>${mv.from_env?' <span class="small muted">from .env</span>':""}</span>
-        <span>Checks left</span><span><b>${fmt(mv.credits)}</b> ${mv.credits_at?`<span class="small muted">· checked ${when(mv.credits_at)}</span>`:""}</span>
+        <span>Checks left</span><span><b>${fmt(mv.credits)}</b> ${mv.credits_at?`<span class="small muted">· checked ${when(mv.credits_at)}</span>`:""}${mv.credit_types?`<div class="small muted">MillionVerifier reports: credits ${fmt(mv.credit_types.credits)} · bulk credits ${fmt(mv.credit_types.bulk_credits)} · renewing credits ${fmt(mv.credit_types.renewing_credits)}</div>`:""}</span>
         <span>Used this month</span><span>${fmt(mv.used_this_month)} checks by Lead Puller</span></div>
       <div class="row" style="margin-top:14px"><button class="btn small" id="mvCheck">Check balance (free)</button>${mv.from_env?"":`<button class="btn small" id="mvRekey">Replace key</button>`}
         <button class="btn small" id="mvToggle">${mv.enabled?"Turn guessing off":"Turn guessing on"}</button>${mv.from_env?"":`<button class="btn small danger" id="mvDel">Remove key</button>`}</div>

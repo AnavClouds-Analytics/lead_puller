@@ -479,6 +479,10 @@ def tick():
         icypeas_late()
     except Exception:                                    # never let a late Icypeas lookup stop the pulls
         pass
+    try:
+        verifier.maybe_refresh()          # 2.8.4: free; keeps MillionVerifier's real balance on screen (every few min)
+    except Exception:                                    # noqa: BLE001 - never let a balance check stop the pulls
+        pass
     # 2.8: up to MAX_PULLS_AT_ONCE pulls run side by side (same Seamless account); they take turns, a step each
     slots = max(1, cfg.MAX_PULLS_AT_ONCE)
     ids = [r["id"] for r in db.q("SELECT id FROM pulls WHERE status='running' ORDER BY id")]
@@ -614,6 +618,8 @@ def step(p):
                 f"Each person researched costs 1 credit whether or not an email is found. Resume to carry on anyway, "
                 f"or Stop and change the filters (fresher records, other countries or sizes)."))
             return
+    if _wait_for_verifier(p, st):
+        return                                       # 2.8.4: don't pay Seamless for people a guess could find
     need_people = max(1, math.ceil((p["target"] - expected) / hit))
     batch = min(cfg.RESEARCH_BATCH, need_people)
     if enrich:
@@ -686,6 +692,49 @@ def _start(p):
             continue
         balances[str(a["id"])] = {"name": a["name"], "before": bal, "after": None}
     db.update_pull(pid, started_at=NOW(), balances=balances)
+
+
+MV_WAIT_NOTE = "Waiting for MillionVerifier"
+
+
+def _wait_for_verifier(p, st):
+    """2.8.4: MillionVerifier is paused for a short while after errors. Before 2.8.4 every person was then paid for
+    in Seamless, even where a free guess would have found the email. Now the pull waits for it (up to
+    GUESS_WAIT_FOR_VERIFIER_MINUTES in all), as long as someone kept could still be guessed. True = wait this step."""
+    pid = p["id"]
+    k = f"mvwait:{int(pid)}"
+    started = db.get_meta(k)
+
+    def done():
+        if started is not None:
+            db.set_meta(k, None)
+        if (p.get("error") or "").startswith(MV_WAIT_NOTE):
+            db.update_pull(pid, error=None)
+        return False
+
+    mins = cfg.GUESS_WAIT_FOR_VERIFIER_MINUTES
+    if not st["kept"] or mins <= 0 or not cfg.EMAIL_GUESSING or not verifier.key():
+        return done()
+    r = verifier._row() or {}
+    if not r.get("enabled", 1) or (r.get("paused_until") or 0) <= NOW() or r.get("pause_reason") != "errors":
+        return done()
+    if not db.q1("SELECT 1 x FROM contacts WHERE pull_id=? AND state='kept' AND COALESCE(guess_done,0)=0 "
+                 "AND COALESCE(domain,'')!='' LIMIT 1", (pid,)):
+        return done()                                # nobody kept could be guessed anyway
+    if started is None:
+        started = NOW()
+        db.set_meta(k, started)
+    if NOW() - started > mins * 60:
+        if not (p.get("error") or "").startswith("MillionVerifier stayed"):
+            db.update_pull(pid, error=f"MillionVerifier stayed paused for more than {mins} minutes, so people are "
+                                      f"paid for in Seamless as usual until it works again.")
+        return False
+    _phase(pid, "wait")
+    left = max(1, math.ceil(((r.get("paused_until") or NOW()) - NOW()) / 60))
+    db.update_pull(pid, error=f"{MV_WAIT_NOTE} (it had errors; it retries by itself in about {left} min). Nobody "
+                              f"is paid for in Seamless meanwhile where a free guess could find the email "
+                              f"(GUESS_WAIT_FOR_VERIFIER_MINUTES={mins}).")
+    return True
 
 
 def _wait(p, st):
@@ -1213,6 +1262,7 @@ def _research(p, n, allow=None):
         cands = db.q("SELECT * FROM contacts WHERE pull_id=? AND state='kept' AND account_id=?" + only + " ORDER BY id LIMIT ?",
                      (pid, acct["id"], max(k * 3, 60)))
         cands.sort(key=lambda c: (guess.seniority_rank(c["seniority"], c["title"]), c["id"]))
+        verifier.maybe_refresh()                         # 2.8.4: free; the real balance every few minutes
         guessing, _why = verifier.ready()
         inflight = _domains_in_flight(pid) if guessing else set()
         block = memory.Blocklist()

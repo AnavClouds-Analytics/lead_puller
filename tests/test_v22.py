@@ -232,8 +232,9 @@ def test_unknown_answer_to_the_made_up_address_means_no_guess(env):
     check_people(fake)
 
 
-def test_millionverifier_errors_during_probe_never_count_as_valid(env):
+def test_millionverifier_errors_during_probe_never_count_as_valid(env, monkeypatch):
     client, fake, clock = env
+    monkeypatch.setenv("GUESS_WAIT_FOR_VERIFIER_MINUTES", "0")      # 2.8.4: the old way (pay at once)
     add_verifier(client)
     fake.mv.fail_next = ["error", "timeout", "500", "garbage"] * 3
     pid = start_list(client, company_domains(fake, 30, min_people=2))

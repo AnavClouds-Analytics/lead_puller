@@ -100,8 +100,9 @@ def test_unclear_answers_still_mean_pay_seamless(env):
     check_people(fake)
 
 
-def test_errors_mid_probe_never_turn_into_a_guess(env):
+def test_errors_mid_probe_never_turn_into_a_guess(env, monkeypatch):
     client, fake, clock = env
+    monkeypatch.setenv("GUESS_WAIT_FOR_VERIFIER_MINUTES", "0")      # 2.8.4: the old way (pay at once)
     add_verifier(client)
     fake.mv.fail_next = ["error", "timeout", "500", "garbage"] * 3
     pid = start_list(client, company_domains(fake, 30, min_people=2))

@@ -2,7 +2,7 @@
 .env and running `docker compose up -d` is all it takes. Nothing here needs a code change."""
 import os
 
-APP_VERSION = "2.8.3"
+APP_VERSION = "2.8.4"
 
 # (name, default, type, group, what it does). Order = order on the Settings page and in .env.example.
 SETTINGS = [
@@ -101,6 +101,12 @@ SETTINGS = [
      "Reuse a MillionVerifier answer for the same address for this many days instead of paying for it again"),
     ("GUESS_ERRORS_PAUSE", "3", "int", "Email guessing",
      "After this many MillionVerifier errors in a row, stop guessing for 30 minutes and pay Seamless as usual"),
+    ("VERIFIER_REFRESH_MINUTES", "5", "int", "Email guessing",
+     "2.8.4: re-read MillionVerifier's real balance (a free call) this often while a pull is guessing. Lead Puller "
+     "adds up all of MillionVerifier's credit types and no longer takes the number sent back with each check"),
+    ("GUESS_WAIT_FOR_VERIFIER_MINUTES", "30", "int", "Email guessing",
+     "2.8.4: when MillionVerifier is paused after errors, a pull waits up to this many minutes for it instead of "
+     "paying Seamless for people whose email could have been guessed (0 = don't wait, pay Seamless as before)"),
     ("MILLIONVERIFIER_API_KEY", "", "secret", "Email guessing",
      "Optional. The MillionVerifier key is normally added on the Accounts page; a key here is used when none is set there"),
     ("MILLIONVERIFIER_BASE_URL", "https://api.millionverifier.com/api/v3", "str", "Email guessing",

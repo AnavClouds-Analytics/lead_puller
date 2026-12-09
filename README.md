@@ -327,6 +327,12 @@ the phone (the research call is the one that gets the email). Here is how Lead P
   pauses instead of paying for Full Contact. Settings: SEAMLESS_EMAIL_ONLY, SEAMLESS_PRICE_CHECK,
   SEAMLESS_MAX_PER_PERSON, SEAMLESS_TEST_BATCH, SEAMLESS_SEARCH_ROWS_PER_CREDIT.
 
+- **Guessing never switches off by mistake (2.8.4).** MillionVerifier's balance is read from all its credit types
+  (credits, bulk credits, renewing credits), re-read for free every few minutes, and never replaced by the number a
+  single check sends back. When MillionVerifier pauses after errors, a pull waits for it (up to
+  GUESS_WAIT_FOR_VERIFIER_MINUTES) rather than paying Seamless for people a free guess could find. Settings:
+  VERIFIER_REFRESH_MINUTES, GUESS_WAIT_FOR_VERIFIER_MINUTES.
+
 - **Shared memory across accounts.** Everyone researched with any key is remembered by email, LinkedIn slug
   and name+company. Nobody found with one Seamless account is ever paid for with another account. People
   already in memory are skipped automatically and never stop the pull.

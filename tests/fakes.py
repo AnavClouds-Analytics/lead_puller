@@ -457,6 +457,21 @@ class FakeMillionVerifier:
         self.fail_next = []               # list of: "error" | "timeout" | "500" | "no_credits" | "garbage"
         self.unknown_domains = set()
         self.accept_all_domains = set()   # 2.2: servers that say "ok" to any address (some mail filters do)
+        # 2.8.4: where the account's credits sit. "plain": all in 'credits'. "bulk": in 'bulk_credits', with
+        # 'credits' (and the number each check sends back) stuck at `small` - G's real account. "total": 'credits'
+        # and 'bulk_credits' both show the same whole balance. "api_small": checks may only use 'credits' (`small`);
+        # 'bulk_credits' can't be used for checks.
+        self.bucket_mode = "plain"
+        self.small = 1
+        self.refused = 0
+
+    def balance_body(self):
+        m = self.bucket_mode
+        if m == "bulk" or m == "api_small":
+            return {"credits": self.small, "bulk_credits": self.credits, "renewing_credits": 0, "plan": 4}
+        if m == "total":
+            return {"credits": self.credits, "bulk_credits": self.credits, "renewing_credits": 0, "plan": 4}
+        return {"credits": self.credits, "bulk_credits": 0, "renewing_credits": 0, "plan": 4}
 
     def handler(self, request: httpx.Request):
         path = request.url.path.rstrip("/")
@@ -465,7 +480,7 @@ class FakeMillionVerifier:
             return httpx.Response(200, json={"error": "invalid_api_key", "credits": 0})
         if path.endswith("/credits"):
             self.credit_calls += 1
-            return httpx.Response(200, json={"credits": self.credits, "bulk_credits": 0, "renewing_credits": 0, "plan": 4})
+            return httpx.Response(200, json=self.balance_body())
         email = (params.get("email") or "").lower()
         if self.fail_next:
             mode = self.fail_next.pop(0)
@@ -480,10 +495,15 @@ class FakeMillionVerifier:
                                                  "credits": 0})
             return httpx.Response(200, json={"email": email, "result": "error", "resultcode": 4,
                                              "error": "Internal error"})
-        if self.credits < 1:
+        pool = self.small if self.bucket_mode == "api_small" else self.credits
+        if pool < 1:
+            self.refused += 1
             return httpx.Response(200, json={"email": email, "result": "error", "error": "Insufficient credits",
                                              "credits": 0})
-        self.credits -= 1
+        if self.bucket_mode == "api_small":
+            self.small -= 1
+        else:
+            self.credits -= 1
         self.checks.append(email)
         domain = email.split("@")[-1]
         if domain in self.unknown_domains:
@@ -498,7 +518,8 @@ class FakeMillionVerifier:
             res, code = "invalid", 6
         return httpx.Response(200, json={"email": email, "quality": "good", "result": res, "resultcode": code,
                                          "subresult": "", "free": False, "role": False, "didyoumean": "",
-                                         "credits": self.credits, "executiontime": 1, "error": "", "livemode": True})
+                                         "credits": self.small if self.bucket_mode in ("bulk", "api_small")
+                                         else self.credits, "executiontime": 1, "error": "", "livemode": True})
 
 
 class FakeClaude:

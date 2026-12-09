@@ -246,8 +246,9 @@ def test_millionverifier_running_out_mid_pull(env, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["error", "timeout", "500", "garbage", "no_credits"])
-def test_millionverifier_errors_never_count_as_valid_and_pause_guessing(env, mode):
+def test_millionverifier_errors_never_count_as_valid_and_pause_guessing(env, mode, monkeypatch):
     client, fake, clock = env
+    monkeypatch.setenv("GUESS_WAIT_FOR_VERIFIER_MINUTES", "0")      # 2.8.4: the old way (pay at once)
     add_verifier(client)
     fake.mv.fail_next = [mode] * 50
     pid = start_list(client, company_domains(fake, 30))

@@ -258,8 +258,9 @@ def test_parallel_never_checks_a_company_twice_at_once(env, monkeypatch):
     check_people(fake)
 
 
-def test_millionverifier_failing_mid_batch_stops_quickly(env):
+def test_millionverifier_failing_mid_batch_stops_quickly(env, monkeypatch):
     client, fake, clock = env
+    monkeypatch.setenv("GUESS_WAIT_FOR_VERIFIER_MINUTES", "0")      # 2.8.4: the old way (pay at once)
     add_verifier(client)
     fake.mv.fail_next = ["error"] * 200
     pid = start_list(client, company_domains(fake, 40))
