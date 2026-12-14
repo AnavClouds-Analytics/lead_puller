@@ -701,3 +701,176 @@ class FakeIcypeas:
         nxt = f"t{start + size}" if start + size < len(pool) else None
         return httpx.Response(200, json={"success": True, "total": len(pool), "leads": leads,
                                          "pagination": {"size": size, "token": nxt}})
+
+
+class FakeProspeo:
+    """Prospeo (2.9) as documented: /bulk-enrich-person answers at once (1 credit per VERIFIED email returned, nothing
+    for no match, nothing for the same person again within 90 days, 10 credits for a mobile, which Lead Puller must
+    never ask for); /search-person returns 25 people a page (1 credit if any, NO_RESULTS and nothing if none, free for
+    the same page within 30 days); /account-information is free. Its database has extra people Seamless doesn't have
+    (every 3rd company); it has no email for every 4th person; some emails are at another company's domain (a trap)."""
+
+    def __init__(self, seamless_fake, credits=5000, key="pro-key-9c1f3d77"):
+        self.s = seamless_fake
+        self.credits = int(credits)
+        self.key = key
+        self.charged = 0
+        self.calls = 0
+        self.enriched = {}                   # pid -> clock time of the charged enrichment (90-day rule)
+        self.asked = []                      # identifiers looked up
+        self.searches = []                   # bodies
+        self.search_seen = {}                # (filters, page) -> time (30-day free repeat)
+        self.mobile_asked = 0                # any request that would pay for a mobile number
+        self.fail_next = []                  # "429" | "500" | "timeout" | "garbage" | "no_credits" | "bad_key"
+        self.location_invalid = False        # answer INVALID_FILTERS when person_location_search is sent
+        self.clock = lambda: 0.0
+        self.extra = []
+        doms = sorted({p["domain"] for p in seamless_fake.people if p["domain"]})
+        n = 70000
+        firsts = ["Ana", "Ben", "Cal", "Dev", "Eve", "Fin"]
+        lasts = ["Abbott", "Banks", "Cole", "Drake", "Ellis", "Frost"]
+        titles = ["CEO", "COO", "Owner", "Office Manager", "Intern", "President"]
+        for i, d in enumerate(doms):
+            if i % 3 != 1:
+                continue
+            co = next(p["company"] for p in seamless_fake.people if p["domain"] == d)
+            for k in range(3):
+                n += 1
+                f, l = firsts[(i + k) % 6], lasts[(i * 2 + k) % 6]
+                p = {"pid": n, "first": f, "last": l, "name": f"{f} {l}", "company": co, "domain": d,
+                     "title": titles[(i + k) % 6], "seniority": "C-Level" if k == 0 else "VP", "department": "Operations",
+                     "country": "United States" if (i + k) % 5 else "Canada",
+                     "liUrl": f"https://www.linkedin.com/in/{f.lower()}-{l.lower()}-{n}/", "industries": [], "size": "",
+                     "techs": [], "lastModifiedAt": "2026-08-01 10:00:00", "email": f"{f.lower()}.{l.lower()}{n}@{d}"}
+                self.extra.append(p)
+                seamless_fake.by_pid[n] = p
+                seamless_fake.mailboxes[p["email"]] = n
+
+    def has_email(self, p):
+        return p["pid"] >= 70000 or p["pid"] % 4 != 0
+
+    def _all(self):
+        return self.s.people + self.extra
+
+    def _charge(self, n):
+        self.credits -= n
+        self.charged += n
+
+    def _person_obj(self, p, email=None):
+        out = {"person_id": f"pp{p['pid']}", "first_name": p["first"], "last_name": p["last"], "full_name": p["name"],
+               "current_job_title": p["title"], "linkedin_url": p["liUrl"],
+               "location": {"country": p["country"], "country_code": {"United States": "US", "Canada": "CA"}.get(p["country"], "")},
+               "email": {"status": "UNAVAILABLE", "revealed": False, "email": None},
+               "mobile": {"status": "UNAVAILABLE", "revealed": False}}
+        if email:
+            out["email"] = {"status": "VERIFIED", "revealed": True, "email": email, "verification_method": "SMTP"}
+        return out
+
+    def _company_obj(self, p):
+        return {"name": p["company"], "website": f"https://www.{p['domain']}", "domain": p["domain"]}
+
+    def _find(self, it):
+        if it.get("person_id"):
+            pid = int(str(it["person_id"])[2:])
+            return self.s.by_pid.get(pid)
+        if it.get("linkedin_url") and not (it.get("first_name") and it.get("company_website")):
+            for p in self._all():
+                if p["liUrl"].rstrip("/") == it["linkedin_url"].rstrip("/"):
+                    return p
+            return None
+        f, l, d = (it.get("first_name") or "").lower(), (it.get("last_name") or "").lower(), it.get("company_website")
+        for p in self._all():
+            if p["first"].lower() == f and p["last"].lower() == l and p["domain"] == d:
+                return p
+        return None
+
+    def handler(self, request: httpx.Request):
+        self.calls += 1
+        if request.headers.get("X-KEY") != self.key:
+            return httpx.Response(400, json={"error": True, "error_code": "INVALID_API_KEY"})
+        path = request.url.path
+        body = json.loads(request.content or b"{}") if request.method == "POST" else {}
+        if self.fail_next and path != "/account-information":
+            mode = self.fail_next.pop(0)
+            if mode == "timeout":
+                raise httpx.ReadTimeout("timed out", request=request)
+            if mode == "500":
+                return httpx.Response(500, text="boom")
+            if mode == "garbage":
+                return httpx.Response(200, text="<html>")
+            if mode == "429":
+                return httpx.Response(429, json={"error": True, "error_code": "Rate limit exceeded"})
+            if mode == "no_credits":
+                return httpx.Response(400, json={"error": True, "error_code": "INSUFFICIENT_CREDITS"})
+        if path == "/account-information":
+            return httpx.Response(200, json={"error": False, "response": {
+                "current_plan": "STARTER", "current_team_members": 1, "remaining_credits": self.credits,
+                "used_credits": self.charged, "next_quota_renewal_days": 25}})
+        if path == "/bulk-enrich-person":
+            if body.get("enrich_mobile") or body.get("only_verified_mobile"):
+                self.mobile_asked += 1
+            assert body.get("only_verified_email") is True, "Lead Puller must only pay for verified emails"
+            data = body.get("data") or []
+            assert 1 <= len(data) <= 50
+            matched, not_matched, invalid, cost = [], [], [], 0
+            now = self.clock()
+            for it in data:
+                ident = str(it.get("identifier"))
+                self.asked.append(ident)
+                ok_input = it.get("person_id") or it.get("linkedin_url") or (
+                    it.get("first_name") and it.get("last_name") and it.get("company_website"))
+                if not ok_input:
+                    invalid.append(ident)
+                    continue
+                p = self._find(it)
+                if not p or not self.has_email(p) or p["email"] not in self.s.mailboxes:
+                    not_matched.append(ident)
+                    continue
+                email = p["email"]
+                if p["pid"] % 37 == 5:                    # the trap: an address at another company
+                    email = email.split("@")[0] + "@elsewhere-example.com"
+                if p["pid"] not in self.enriched or now - self.enriched[p["pid"]] > 90 * 86400:
+                    if self.credits < 1:
+                        return httpx.Response(400, json={"error": True, "error_code": "INSUFFICIENT_CREDITS"})
+                    self.enriched[p["pid"]] = now
+                    cost += 1
+                matched.append({"identifier": ident, "person": self._person_obj(p, email), "company": self._company_obj(p)})
+            self._charge(cost)
+            return httpx.Response(200, json={"error": False, "total_cost": cost, "matched": matched,
+                                             "not_matched": not_matched, "invalid_datapoints": invalid})
+        if path == "/search-person":
+            self.searches.append(body)
+            f = body.get("filters") or {}
+            if self.location_invalid and f.get("person_location_search"):
+                return httpx.Response(400, json={"error": True, "error_code": "INVALID_FILTERS"})
+            sites = set((((f.get("company") or {}).get("websites") or {}).get("include")) or [])
+            inc = [t.lower() for t in ((f.get("person_job_title") or {}).get("include") or [])]
+            exc = [t.lower() for t in ((f.get("person_job_title") or {}).get("exclude") or [])]
+            loc = set(((f.get("person_location_search") or {}).get("include")) or [])
+            pool = [p for p in self._all() if p["domain"] in sites]
+            if inc:
+                pool = [p for p in pool if any(t in p["title"].lower() for t in inc)]
+            if exc:
+                pool = [p for p in pool if not any(t in p["title"].lower() for t in exc)]
+            if loc:
+                pool = [p for p in pool if p["country"] in loc]
+            pool.sort(key=lambda p: p["pid"])
+            page = int(body.get("page") or 1)
+            chunk = pool[(page - 1) * 25: page * 25]
+            if not chunk:
+                return httpx.Response(400, json={"error": True, "error_code": "NO_RESULTS"})
+            sig = (json.dumps(f, sort_keys=True), page)
+            now = self.clock()
+            free = sig in self.search_seen and now - self.search_seen[sig] < 30 * 86400
+            if not free:
+                if self.credits < 1:
+                    return httpx.Response(400, json={"error": True, "error_code": "INSUFFICIENT_CREDITS"})
+                self.search_seen[sig] = now
+                self._charge(1)
+            total_page = (len(pool) + 24) // 25
+            return httpx.Response(200, json={"error": False, "free": free,
+                                             "results": [{"person": self._person_obj(p), "company": self._company_obj(p)}
+                                                         for p in chunk],
+                                             "pagination": {"current_page": page, "per_page": 25,
+                                                            "total_page": total_page, "total_count": len(pool)}})
+        return httpx.Response(404, json={"error": True, "error_code": "NOT_FOUND"})

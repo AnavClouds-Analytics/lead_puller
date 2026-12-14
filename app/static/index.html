@@ -195,6 +195,7 @@ function balHtml(ov) {
   const mv = ov.verifier || {};
   return accs.map(a=>`<span>${esc(a.name)}: <b>${fmt(a.balance)}</b></span>`).join("") +
     (mv.has_key ? `<span>MillionVerifier: <b>${fmt(mv.credits)}</b> checks</span>` : "") +
+    ((ov.prospeo||{}).has_key ? `<span>Prospeo: <b>${(ov.prospeo.credits==null)?"on":fmt(ov.prospeo.credits)}</b>${ov.prospeo.enabled?"":" (off)"}</span>` : "") +
     ((ov.icypeas||{}).has_key ? `<span>Icypeas: <b>${(ov.icypeas.credits==null)?"on":fmt(Math.floor(ov.icypeas.credits))}</b></span>` : "") +
     `<span>This month: <b>${fmt(ov.spent_this_month)}</b>${ov.monthly_budget?` of ${fmt(ov.monthly_budget)}`:""}</span>
      <button class="btn small danger" id="stopAll" title="Stops every pull now. People already sent to Seamless still come back.">Emergency stop</button>`;
@@ -564,7 +565,7 @@ function drawLive(p) {
         <div class="stat"><div class="k">Cost per email</div><div class="v">${s.per_email ?? "—"}</div><div class="h">${fmt(s.search_credits)} to search · ${fmt(s.research_credits)} to research${s.extra_credits ? ` <span style="color:var(--bad)">(${fmt(s.extra_credits)} above the email-only price)</span>` : ""}</div></div>
         <div class="stat"><div class="k">Account in use</div><div class="v" style="font-size:18px">${esc(p.account||"—")}</div><div class="h">${META.overview.accounts.filter(a=>a.enabled).length>1?"switches to the next account if it runs low":"add a second account to continue when this one runs low"}</div></div></div></section>
     <section class="card" aria-label="So far"><h2>So far</h2>
-      <div class="grid g4"><div><div style="font-size:20px;font-weight:700">${fmt(s.seen)}</div><div class="small muted">${p.mode==="enrich"?"people in your file":"people Seamless showed"}</div>${s.icy_seen?`<div class="small muted">+ ${fmt(s.icy_seen)} found by Icypeas's search</div>`:""}</div>
+      <div class="grid g4"><div><div style="font-size:20px;font-weight:700">${fmt(s.seen)}</div><div class="small muted">${p.mode==="enrich"?"people in your file":"people Seamless showed"}</div>${s.pro_seen?`<div class="small muted">+ ${fmt(s.pro_seen)} found by Prospeo's search</div>`:""}${s.icy_seen?`<div class="small muted">+ ${fmt(s.icy_seen)} found by Icypeas's search</div>`:""}</div>
         <div><div style="font-size:20px;font-weight:700">${fmt(s.researched)}</div><div class="small muted">researched (paid)</div></div>
         <div><div style="font-size:20px;font-weight:700">${fmt(s.emails)}</div><div class="small muted">got a usable email</div></div>
         <div><div style="font-size:20px;font-weight:700">${fmt(skipTotal)}</div><div class="small muted">skipped, not paid for</div></div></div>
@@ -574,6 +575,7 @@ function drawLive(p) {
     ${guessCard(p)}
     ${groupsCard(p)}
     ${timeCard(p)}
+    ${proCard(p)}
     ${icyCard(p)}
 
     ${p.slices.length ? `<section class="card" aria-label="Smart scanning"><div class="row between" style="margin-bottom:10px"><h2 style="margin:0">Smart scanning</h2><span class="small muted">${p.mode==="companies"?"One search per 100 companies. Companies that already have enough people are left out of later searches.":"Search split by company size, freshest first. A slice is left for later when new people get too expensive to find."}</span></div>
@@ -624,9 +626,22 @@ function guessCard(p) {
     <div class="small muted" style="margin-top:10px">${g.checks - g.valid > 0 ? `The ${fmt(g.checks - g.valid)} checks that didn't come back valid were paid for in Seamless as usual, so nobody was lost. ` : ""}Only formats with the full first and last name are guessed (john.smith@), because john@ or jsmith@ could belong to someone else. At a new company the common formats are tried first; when one comes back valid, a made-up address is checked too, so a company that accepts every address is never guessed.
       ${!g.ready && g.why_not ? `<div style="color:var(--warn);margin-top:4px">Guessing is paused right now: ${esc(g.why_not)}</div>` : ""}</div></section>`;
 }
+function proCard(p) {
+  const r = p.prospeo || {};
+  if (!r.has_key && !r.asked && !r.search_people) return "";
+  return `<section class="card" aria-label="Prospeo"><div class="row between" style="margin-bottom:10px"><h2 style="margin:0">Prospeo <span class="small muted" style="font-weight:500">· second source, fills what Seamless misses</span></h2>
+      ${r.ready?'<span class="badge b-ok">Working</span>':`<span class="badge b-warn">Not asked now</span>`}</div>
+    <div class="grid g4"><div class="stat"><div class="k">Emails from Prospeo</div><div class="v" style="color:var(--ok)">${fmt(r.found)}</div><div class="h">verified emails only</div></div>
+      <div class="stat"><div class="k">Looked up</div><div class="v">${fmt(r.asked)}</div><div class="h">${fmt(r.none)} had no email (free)</div></div>
+      <div class="stat"><div class="k">Prospeo credits</div><div class="v">${fmt(r.credits)}</div><div class="h">${r.cap?`of ${fmt(r.cap)} max for this ${p.mode==="enrich"?"file":"pull"}`:"no limit per pull"}</div></div>
+      <div class="stat"><div class="k">Waiting for Prospeo</div><div class="v">${fmt(r.waiting)}</div><div class="h">${fmt(r.errors)} errors (never used as an email)</div></div></div>
+    ${(r.search_people || r.search_pages || r.search_stopped) ? `<div class="small" style="margin-top:12px"><b>Prospeo people search</b> (companies where Seamless had nobody, or not enough people): ${fmt(r.search_people)} people found · <b>${fmt(r.search_found)}</b> got an email · ${fmt(r.search_pages)} ${r.search_pages===1?"page":"pages"} · ${fmt(r.search_credits)} ${r.search_credits===1?"credit":"credits"} for the search${r.search_stopped?`<div style="color:var(--warn)">${esc(r.search_stopped)}</div>`:""}</div>` : ""}
+    <div class="small muted" style="margin-top:10px">People Seamless had no usable email for are looked up in Prospeo (1 credit per verified email, nothing when there's none, never a mobile number, never paid twice). ${r.search_on?"On company lists, companies still short when Seamless runs out are searched in Prospeo's database (1 credit per page of up to 25 people; empty pages and repeats are free). ":""}Only an email at the person's own company website is used. Switch it off on the <a href="#/accounts">Accounts page</a>.
+      ${!r.ready && r.why_not ? `<div style="color:var(--warn);margin-top:4px">${esc(r.why_not)}</div>` : ""}</div></section>`;
+}
 function icyCard(p) {
   const r = p.icypeas || {}, ic = (p.overview||{}).icypeas || {};
-  if (!ic.has_key && !r.asked && !r.old_prospeo) return "";
+  if (!ic.has_key && !r.asked) return "";
   return `<section class="card" aria-label="Icypeas"><div class="row between" style="margin-bottom:10px"><h2 style="margin:0">Icypeas <span class="small muted" style="font-weight:500">· fills what Seamless misses</span></h2>
       ${r.ready?'<span class="badge b-ok">Working</span>':`<span class="badge b-warn">Not asked now</span>`}</div>
     <div class="grid g4"><div class="stat"><div class="k">Emails from Icypeas</div><div class="v" style="color:var(--ok)">${fmt(r.found)}</div><div class="h">${ic.accept_probable?"ultra sure, very sure or probable":"ultra sure or very sure only"}</div></div>
@@ -634,13 +649,12 @@ function icyCard(p) {
       <div class="stat"><div class="k">Icypeas credits</div><div class="v">${fmt(r.credits)}</div><div class="h">${r.cap?`of ${fmt(r.cap)} max for this ${p.mode==="enrich"?"file":"pull"}`:"no limit per pull"}</div></div>
       <div class="stat"><div class="k">Waiting for Icypeas</div><div class="v">${fmt(r.waiting)}</div><div class="h">${fmt(r.errors)} errors (never used as an email)</div></div></div>
     ${r.search_on ? `<div class="small" style="margin-top:12px"><b>Icypeas people search</b> (when Seamless has no more people at your companies): ${fmt(r.search_people)} people found · <b>${fmt(r.search_found)}</b> got an email · ${fmt(r.search_credits)} credits for the search${r.search_stopped?`<div style="color:var(--warn)">${esc(r.search_stopped)}</div>`:""}</div>` : ""}
-    ${r.old_prospeo ? `<div class="small muted" style="margin-top:8px">${fmt(r.old_prospeo)} emails in this pull came from Prospeo before 2.5; they're kept and downloadable.</div>` : ""}
     <div class="small muted" style="margin-top:10px">People Seamless had no usable email for are looked up in Icypeas in the background; answers come back within a minute or two. ${r.search_on?"On company lists, companies still short when Seamless runs out are searched in Icypeas's database (0.02 credits per person found). ":""}1 credit per email found, nothing when there's none. Only an email at the person's own company website is used.
       ${!r.ready && r.why_not ? `<div style="color:var(--warn);margin-top:4px">${esc(r.why_not)}</div>` : ""}</div></section>`;
 }
 const SRC_BADGE = r => r.email_source==="guessed" ? `<span class="badge b-ok" title="${esc(r.guess_note||"")}">Guessed · verified valid</span>`
   : r.email_source==="icypeas" ? `<span class="badge b-ok" title="${esc(r.icy_note||"")}">${r.icy_search?"Icypeas search":"Icypeas"}</span>`
-  : r.email_source==="prospeo" ? `<span class="badge b-ok">Prospeo (before 2.5)</span>`
+  : r.email_source==="prospeo" ? `<span class="badge b-ok" title="${esc(r.prospeo_note||"")}">${r.prospeo_pid?"Prospeo search":"Prospeo"}</span>`
   : r.email_source==="already" ? `<span class="badge">Already had</span>` : `<span class="badge b-brand">Seamless</span>`;
 const FORMAT_HTML = f => f === "catch_all" ? `<span class="badge b-warn">Catch-all</span><div class="small muted">accepts any address, can't guess</div>`
   : f ? `<code>${esc(f)}</code>` : `<span class="muted">—</span>`;
@@ -689,7 +703,7 @@ function drawResults(p, keep) {
   const extra = view === "skipped" ? [{label:"Why skipped", html:r=>`<span class="small">${esc(r.skip_reason)}</span>`}]
     : view === "emails" ? [{label:"Email", sort:"email", html:r=>`${esc(r.email)} ${r.email_status&&r.email_status.toLowerCase()!=="valid"?`<span class="badge b-warn">${esc(r.email_status)}</span>`:""}${r.filled_free?' <span class="badge b-ok">free</span>':""}`},
         {label:"How we got it", html:SRC_BADGE}, {label:"Phone", html:r=>`<span class="nowrap">${esc(r.phone||"")}</span>`}]
-    : [{label:"Seamless said", html:r=>`<span class="small">${esc(r.research_status||"")}${r.research_message?`<div class="muted">${esc(r.research_message)}</div>`:""}${r.icy_note?`<div class="muted">Icypeas: ${esc(r.icy_note)}</div>`:""}</span>`}, {label:"Phone", html:r=>`<span class="nowrap">${esc(r.phone||"")}</span>`}];
+    : [{label:"Seamless said", html:r=>`<span class="small">${esc(r.research_status||"")}${r.research_message?`<div class="muted">${esc(r.research_message)}</div>`:""}${r.prospeo_note?`<div class="muted">Prospeo: ${esc(r.prospeo_note)}</div>`:""}${r.icy_note?`<div class="muted">Icypeas: ${esc(r.icy_note)}</div>`:""}</span>`}, {label:"Phone", html:r=>`<span class="nowrap">${esc(r.phone||"")}</span>`}];
   pagedTable($("#peopleTable"), `people.${p.id}.${view}.${PV.kind||""}`, {placeholder:"Search name, company, title, email or country", sort:"id",
     url: st => `/api/pulls/${p.id}/people?${qs({view, kind:PV.kind||"", offset:st.offset, limit:st.limit, q:st.q, sort:st.sort, dir:st.dir})}`,
     empty: view==="emails" ? "No emails yet." : "Nobody here.", cols: base.concat(extra)});
@@ -737,9 +751,11 @@ async function renderAccounts() {
         <label for="naBud" class="small"><b>Monthly budget (optional)</b></label><input id="naBud" type="number" min="0" placeholder="No own limit" style="margin:4px 0 12px">
         <button class="btn primary" id="naAdd">Check key and add</button><div class="small muted" style="margin-top:6px">Checked with a free call first; a key Seamless doesn't accept is never saved. Only the last 4 characters are ever shown.</div></section></div>
     <section class="card" style="margin-top:16px" id="mvCard"></section>
+    <section class="card" style="margin-top:16px" id="proCard"></section>
     <section class="card" style="margin-top:16px" id="icyCard"></section>
     <section class="card" style="margin-top:16px"><h2>Spending history</h2><div id="ledger"></div></section>`);
   drawVerifier(ov.verifier);
+  drawProspeo(ov.prospeo || {});
   drawIcypeas(ov.icypeas || {});
   const aid = el => +el.closest("[data-aid]").dataset.aid;
   const patch = async (el, body, msg) => { try { await api(`/api/accounts/${aid(el)}`, {method:"PATCH", body}); toast(msg); renderAccounts(); } catch(e) { toast(e.message, true); } };
@@ -785,6 +801,39 @@ function drawVerifier(mv) {
   $("#mvDel") && ($("#mvDel").onclick = e => { if (confirm("Remove the MillionVerifier key? Guessing stops; everyone is paid for in Seamless.")) go(e.currentTarget, null, "Key removed.", "DELETE"); });
 }
 
+function drawProspeo(pr) {
+  const box = $("#proCard"); if (!box) return;
+  const paused = pr.paused_until && pr.paused_until*1000 > Date.now();
+  const low = pr.credits != null && pr.credits < Math.max(1, pr.min_left||0);
+  const badge = !pr.has_key ? '<span class="badge">Not set up</span>' : !pr.enabled ? '<span class="badge">Switched off</span>'
+    : low ? '<span class="badge b-bad">Out of credits</span>' : pr.last_error ? '<span class="badge b-bad">Problem</span>' : paused ? '<span class="badge b-warn">Waiting</span>' : '<span class="badge b-ok">Working</span>';
+  const samples = Object.entries(pr.samples||{});
+  const sw = (id, on, label, hint) => `<label class="small" style="display:flex;flex-wrap:nowrap;gap:10px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="${id}" ${on?"checked":""} style="width:auto;flex:0 0 auto;margin:3px 0 0"><span><b>${label}</b><div class="muted">${hint}</div></span></label>`;
+  box.innerHTML = `<div class="row between" style="margin-bottom:10px"><h2 style="margin:0">Prospeo <span class="small muted" style="font-weight:500">· second source, after Seamless</span></h2>${badge}</div>
+    <p class="small muted" style="margin:0 0 12px">When Seamless has no usable email for a person, Lead Puller looks them up in Prospeo (name + company website, or LinkedIn). Only emails Prospeo has verified, at the person's own company website, are used. 1 credit per email found, nothing when there's none, and never a mobile number. Asked before Icypeas; Icypeas only gets the people Prospeo couldn't find.</p>
+    ${pr.last_error ? `<div class="notice bad small">${esc(pr.last_error)}</div>` : ""}
+    ${pr.pause_reason ? `<div class="notice warn small">${esc(pr.pause_reason)}</div>` : ""}
+    ${low ? `<div class="notice bad small">Fewer than ${fmt(pr.min_left)} Prospeo credits left, so Prospeo isn't asked. Top up, then click Check balance.</div>` : ""}
+    ${pr.has_key ? `<div class="kv"><span>API key</span><span><code>${esc(pr.key)}</code>${pr.from_env?' <span class="small muted">from .env</span>':""}</span>
+        <span>Credits left</span><span>${pr.credits==null?'<span class="muted">click Check balance</span>':`<b>${fmt(pr.credits)}</b>`}${pr.plan?` <span class="small muted">· ${esc(pr.plan)} plan</span>`:""} ${pr.credits_at?`<span class="small muted">· checked ${when(pr.credits_at)}</span>`:""}</span>
+        <span>Used this month</span><span>${fmt(pr.used_this_month)} credits by Lead Puller</span>
+        <span>Limit per pull</span><span>${pr.cap?`${fmt(pr.cap)} credits`:"none"} <span class="small muted">(PROSPEO_MAX_CREDITS_PER_PULL in .env)</span></span></div>
+      <div style="margin-top:14px;display:grid;gap:10px">
+        ${sw("proOn", pr.enabled, "Use Prospeo", "Off: Prospeo is never asked; pulls work with Seamless (and Icypeas, if it's on) only.")}
+        ${sw("proSearch", pr.search_on, "Search companies where Seamless had nobody", "Company lists only: when Seamless runs out of people at a company, Prospeo's database is searched for your job titles there. 1 credit per page of up to 25 people.")}</div>
+      <div class="row" style="margin-top:14px"><button class="btn small" id="proCheck">Check balance (free)</button>${pr.from_env?"":`<button class="btn small" id="proRekey">Replace key</button><button class="btn small danger" id="proDel">Remove key</button>`}</div>
+      ${samples.length ? `<details style="margin-top:12px"><summary class="small">Prospeo's last answers (for your developer)</summary>${samples.map(([k,v])=>`<div class="small" style="margin-top:6px"><b>${esc(k)}</b> · HTTP ${esc(v.http)} · ${when(v.at)}<pre style="white-space:pre-wrap;max-height:180px;overflow:auto;font-size:11px">${esc(v.body)}</pre></div>`).join("")}</details>` : ""}`
+    : `<div class="row" style="align-items:flex-end"><div style="flex:1 1 280px"><label for="proKey" class="small"><b>API key</b></label><input id="proKey" type="password" autocomplete="off" placeholder="Prospeo → Settings → API" style="margin-top:4px"></div>
+        <button class="btn primary" id="proAdd">Check key and add</button></div>
+      <div class="small muted" style="margin-top:6px">Checked with a free call first; a key Prospeo doesn't accept is never saved. Only the last 4 characters are ever shown. Without a key, everything works as before.</div>`}`;
+  const go = (btn, body, msg, method) => busy(btn, async () => { const r = await api("/api/prospeo", method ? {method} : {body}); toast(msg); drawProspeo(r); META = await api("/api/meta"); refreshTop(META.overview); });
+  $("#proAdd") && ($("#proAdd").onclick = e => go(e.currentTarget, {api_key:$("#proKey").value}, "Prospeo key added."));
+  $("#proCheck") && ($("#proCheck").onclick = e => go(e.currentTarget, {check:1}, "Balance checked."));
+  $("#proOn") && ($("#proOn").onchange = e => go(e.target, {enabled:e.target.checked}, e.target.checked?"Prospeo on.":"Prospeo off: it won't be asked."));
+  $("#proSearch") && ($("#proSearch").onchange = e => go(e.target, {search_on:e.target.checked}, e.target.checked?"Prospeo company search on.":"Prospeo company search off."));
+  $("#proRekey") && ($("#proRekey").onclick = e => { const k = prompt("Paste the new Prospeo API key:"); if (k) go(e.currentTarget, {api_key:k}, "Key replaced."); });
+  $("#proDel") && ($("#proDel").onclick = e => { if (confirm("Remove the Prospeo key? Prospeo stops being asked.")) go(e.currentTarget, null, "Key removed.", "DELETE"); });
+}
 function drawIcypeas(ic) {
   const box = $("#icyCard"); if (!box) return;
   const paused = ic.paused_until && ic.paused_until*1000 > Date.now();
@@ -819,10 +868,10 @@ function drawIcypeas(ic) {
 // ------------------------------------------------------------ enrich contacts (2.3)
 let EN = null;
 const EN_FIELDS = [["first_name","First name"],["last_name","Last name"],["full_name","Full name"],["company","Company"],["website","Company website"],["linkedin","LinkedIn"],["title","Job title"],["email","Old email"]];
-const EN_KIND = {lookup:["Will be looked up",""], have:["You already have the email (free)","b-ok"], looked_before:["Looked up in Seamless before: Icypeas only, never paid twice","b-brand"], thin:["Not enough to look up","b-warn"], dnp:["On your do-not-pull list","b-bad"], dup:["Same person twice in the file",""]};
+const EN_KIND = {lookup:["Will be looked up",""], have:["You already have the email (free)","b-ok"], looked_before:["Looked up in Seamless before: Prospeo / Icypeas only, never paid twice","b-brand"], thin:["Not enough to look up","b-warn"], dnp:["On your do-not-pull list","b-bad"], dup:["Same person twice in the file",""]};
 async function renderEnrich() {
   EN = null;
-  const ov = META.overview, accs = (ov.accounts||[]).filter(a=>a.enabled), pr = ov.icypeas || {}, mv = ov.verifier || {};
+  const ov = META.overview, accs = (ov.accounts||[]).filter(a=>a.enabled), pr = ov.icypeas || {}, pp = ov.prospeo || {}, mv = ov.verifier || {};
   setMain(`<h1>Enrich contacts</h1><p class="sub">Upload people you already have (a CSV or Excel file with names and companies, or LinkedIn links) and get their emails. Your file comes back with the emails added.</p>
     <section class="card"><h2>1. Your file</h2>
       <input type="file" id="enFile" accept=".csv,.xlsx,.xlsm,.txt" aria-label="Choose a CSV or Excel file">
@@ -832,8 +881,8 @@ async function renderEnrich() {
       <ol class="small" style="margin:0;padding-left:18px;line-height:1.7">
         <li><b>Already have their email?</b> Filled in free (any earlier pull or your Seamless saved contacts).</li>
         <li><b>Guess + MillionVerifier</b> where the company's email format is known ${mv.has_key?'<span class="badge b-ok">on</span>':'<span class="badge">no key</span>'}: no Seamless credit.</li>
-        <li><b>Seamless, then Icypeas</b>: Seamless costs 1 credit per person ${accs.length?'':'<span class="badge b-bad">no account</span>'}; Icypeas 1 credit per email it finds ${pr.has_key?'<span class="badge b-ok">on</span>':'<span class="badge">no key: <a href="#/accounts">add it</a></span>'}.</li></ol>
-      <div class="small muted" style="margin-top:8px">Nobody is ever paid for twice, on any Seamless account or in Icypeas. People on your do-not-pull list are skipped.</div></section>`);
+        <li><b>Seamless, then Prospeo, then Icypeas</b>: Seamless costs 1 credit per person ${accs.length?'':'<span class="badge b-bad">no account</span>'}; Prospeo 1 credit per verified email it finds ${pp.has_key&&pp.enabled?'<span class="badge b-ok">on</span>':pp.has_key?'<span class="badge">switched off</span>':'<span class="badge">no key: <a href="#/accounts">add it</a></span>'}; Icypeas 1 credit per email it finds ${pr.has_key&&pr.enabled!==false?'<span class="badge b-ok">on</span>':pr.has_key?'<span class="badge">switched off</span>':'<span class="badge">no key</span>'}.</li></ol>
+      <div class="small muted" style="margin-top:8px">Nobody is ever paid for twice, on any Seamless account, in Prospeo or in Icypeas. People on your do-not-pull list are skipped.</div></section>`);
   $("#enFile").onchange = async e => { const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append("file", f);
     $("#enCheck").innerHTML = '<span class="spin"></span> Reading the file…';
     try { EN = await api("/api/enrich/check", {body:fd}); drawEnrichCheck(); } catch(err) { $("#enCheck").innerHTML = `<div class="notice bad">${esc(err.message)}</div>`; } };
@@ -851,13 +900,14 @@ function drawEnrichCheck() {
       <label class="small"><b>Name</b><input id="enName" value="Enrich: ${esc(c.file)}" style="margin-top:4px"></label>
       <label class="small"><b>Max Seamless credits</b><input id="enMax" type="number" min="1" value="${c.default_max_credits||1}" style="margin-top:4px"><span class="muted">at most ${fmt(c.seamless_max)} people need a lookup${c.seamless_on?"":" · Seamless is off (ENRICH_USE_SEAMLESS=0)"}</span></label>
       <label class="small"><b>Seamless account</b><select id="enAcct" style="margin-top:4px"><option value="auto">Automatic (in your order)</option>${accs.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join("")}</select></label></div>
+    ${!c.prospeo_ready ? `<div class="small muted" style="margin-top:8px">Prospeo won't be asked: ${esc(c.prospeo_why||"")}</div>` : ""}
     ${!c.icypeas_ready ? `<div class="small muted" style="margin-top:8px">Icypeas won't be asked: ${esc(c.icypeas_why||"")}</div>` : ""}
     <div class="row" style="margin-top:16px"><button class="btn primary" id="enStart" ${(n.lookup||0)+(n.looked_before||0)+(n.have||0)?"":"disabled"}>Start</button><span class="small muted">You can pause or stop it at any time; everything found is kept.</span></div>`;
   $$("#enCheck [data-map]").forEach(sel => sel.onchange = async () => {
     const mapping = {}; $$("#enCheck [data-map]").forEach(s2 => { if (s2.value !== "") mapping[s2.dataset.map] = +s2.value; });
     try { const name = $("#enName").value; EN = await api("/api/enrich/recheck", {body:{token:EN.token, mapping}}); drawEnrichCheck(); $("#enName").value = name; } catch(err) { toast(err.message, true); } });
   $("#enStart").onclick = e => { const mapping = {}; $$("#enCheck [data-map]").forEach(s2 => { if (s2.value !== "") mapping[s2.dataset.map] = +s2.value; });
-    if (!confirm(`Start? Up to ${fmt(+$("#enMax").value||0)} Seamless credits${(META.overview.icypeas||{}).has_key?" plus Icypeas credits for the emails it finds":""}.`)) return;
+    if (!confirm(`Start? Up to ${fmt(+$("#enMax").value||0)} Seamless credits${((META.overview.prospeo||{}).has_key&&(META.overview.prospeo||{}).enabled)?" plus Prospeo credits for the emails it finds":""}${(META.overview.icypeas||{}).has_key?" plus Icypeas credits for the emails it finds":""}.`)) return;
     busy(e.currentTarget, async () => { const p = await api("/api/enrich", {body:{token:EN.token, mapping, name:$("#enName").value.trim(), max_credits:+$("#enMax").value||0, account:$("#enAcct").value}});
       location.hash = "#/pull/" + p.id; }); };
 }

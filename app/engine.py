@@ -31,7 +31,7 @@ import re
 import threading
 import time
 
-from . import accounts, companies as CO, db, dnscheck, filters as F, guess, icypeas, memory, seamless, verifier
+from . import accounts, companies as CO, db, dnscheck, filters as F, guess, icypeas, memory, prospeo, seamless, verifier
 from .config import cfg
 
 NOW = time.time            # tests swap in a fake clock
@@ -170,8 +170,10 @@ def counts(pid):
         "pending": one("SELECT COUNT(*) n FROM research_requests WHERE pull_id=? AND resolved_at IS NULL"),
         "kept": one("SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND state='kept'"),
         "researched": one("SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND submitted_at IS NOT NULL"),
-        "seen": one("SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND state!='banked_in' AND COALESCE(icy_search,0)=0"),
+        "seen": one("SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND state!='banked_in' AND COALESCE(icy_search,0)=0 "
+                    "AND prospeo_pid IS NULL"),
         "icy_seen": one("SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND COALESCE(icy_search,0)=1"),
+        "pro_seen": one("SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND prospeo_pid IS NOT NULL"),
         "skipped": one("SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND state='skipped'"),
     }
 
@@ -480,6 +482,10 @@ def tick():
     except Exception:                                    # never let a late Icypeas lookup stop the pulls
         pass
     try:
+        prospeo_late()
+    except Exception:                                    # never let a late Prospeo lookup stop the pulls
+        pass
+    try:
         verifier.maybe_refresh()          # 2.8.4: free; keeps MillionVerifier's real balance on screen (every few min)
     except Exception:                                    # noqa: BLE001 - never let a balance check stop the pulls
         pass
@@ -507,7 +513,8 @@ _TIMES = {}                     # pull id -> {"last": end of its last step, "pha
 _RUNNING = [1]                  # how many pulls took a turn in the last round
 PHASES = {"search": "Searching Seamless", "guess": "Checking guesses (MillionVerifier)",
           "pay": "Sending people to Seamless", "wait": "Waiting for Seamless's answers",
-          "icypeas": "Icypeas (second source)", "turns": "Taking turns with your other pulls", "other": "Other work"}
+          "icypeas": "Icypeas (second source)", "prospeo": "Prospeo (second source)",
+          "turns": "Taking turns with your other pulls", "other": "Other work"}
 
 
 def _phase(pid, name):
@@ -534,7 +541,7 @@ def _timed_step(p):
         end = time.time()
         ph = t["now"]
         t["acc"][ph] = t["acc"].get(ph, 0.0) + (end - start)
-        t["last"], t["phase"] = end, (ph if ph in ("wait", "icypeas") else ("turns" if _RUNNING[0] > 1 else "wait"))
+        t["last"], t["phase"] = end, (ph if ph in ("wait", "icypeas", "prospeo") else ("turns" if _RUNNING[0] > 1 else "wait"))
         if end - t["saved"] >= 30 or (db.get_pull(pid) or {}).get("status") in ("done", "failed"):
             t["saved"] = end
             db.update_pull(pid, time_json=json.dumps({k: round(v, 1) for k, v in t["acc"].items()}))
@@ -587,10 +594,15 @@ def step(p):
         db.update_pull(pid, status="paused", pause_kind="spending",
                        error="Paused: spending is switched off (SPENDING_ENABLED=0 in .env).")
         return
-    # 2.5: Icypeas fills in people Seamless had no usable email for, in the background (charged only when found)
+    # 2.9: Prospeo fills in people Seamless had no usable email for (charged only when a verified email is found);
+    # 2.5: Icypeas, if it is still switched on, only after Prospeo has answered for that person
+    pro_busy = _pro_tick(p, math.ceil(p["target"] - expected))
+    if pro_busy:
+        _phase(pid, "prospeo")
     icy_busy = _icy_tick(p, math.ceil(p["target"] - expected))
-    if icy_busy:
+    if icy_busy and not pro_busy:
         _phase(pid, "icypeas")
+    icy_busy = icy_busy or pro_busy
     enrich = p.get("mode") == "enrich"
     if credits_left(p) < 1:
         if enrich and st["kept"]:
@@ -662,11 +674,18 @@ def step(p):
         return _wait(p, st)
     if icy_busy:
         return                                       # Icypeas answers on their way
-    # 2.5: Seamless has no more people: search Icypeas's database for the companies that are still short
+    # 2.9: Seamless has no more people: search Prospeo's database for the companies that are still short
+    if _pro_search_step(p, p["target"] - st["emails"]):
+        return
+    # 2.5: then Icypeas's, if it is still switched on
     if _icy_search_step(p, p["target"] - st["emails"]):
         return
-    used = " or Icypeas" if db.q1("SELECT 1 x FROM icypeas_log WHERE pull_id=? AND result='search' LIMIT 1", (pid,)) else ""
-    if used:
+    used = ""
+    if db.q1("SELECT 1 x FROM prospeo_log WHERE pull_id=? AND result='search' LIMIT 1", (pid,)):
+        used = (f" or Prospeo (Seamless was searched first and had {st['seen']:,} new people; Prospeo's search found "
+                f"{st['pro_seen']:,} more)")
+    elif db.q1("SELECT 1 x FROM icypeas_log WHERE pull_id=? AND result='search' LIMIT 1", (pid,)):
+        used = " or Icypeas"
         used += (f" (Seamless was searched first and had {st['seen']:,} new people; Icypeas's search found "
                  f"{st['icy_seen']:,} more)")
     return _finish(p, f"Seamless{used} has no more new people for these filters: {st['emails']:,} of "
@@ -1705,7 +1724,7 @@ def _icy_tick(p, need, late=False):
               pid))
         return bool(open_jobs)
     rows = db.q(f"SELECT * FROM contacts WHERE pull_id=? AND {ICY_ELIGIBLE} AND COALESCE(icy_state,'') IN ('','retry') "
-                f"ORDER BY id LIMIT 500", (pid,))
+                f"{_after_prospeo()}ORDER BY id LIMIT 500", (pid,))
     n = max(1, min(cfg.ICYPEAS_BATCH, 100, int(room) if room is not None else 500,
                    need * 2 if p.get("mode") != "enrich" else 500))
     batch = _icy_screen(pid, rows, n, p)
@@ -1720,7 +1739,7 @@ def _icy_tick(p, need, late=False):
                       (icypeas.status().get("last_error") or "Icypeas error")[:300], c["id"]))
         return True
     return bool(open_jobs) or bool(db.q1(f"SELECT 1 x FROM contacts WHERE pull_id=? AND {ICY_ELIGIBLE} AND "
-                                         f"COALESCE(icy_state,'') IN ('','retry') LIMIT 1", (pid,)))
+                                         f"COALESCE(icy_state,'') IN ('','retry') {_after_prospeo()}LIMIT 1", (pid,)))
 
 
 def _icy_screen(pid, rows, n, p=None):
@@ -1928,6 +1947,255 @@ def _icy_take(p, leads, cap):
     return kept
 
 
+# ================================================================ 2.9: Prospeo (second source)
+def _after_prospeo():
+    """While Prospeo can be asked (or is only waiting out its rate limit), Icypeas only gets people Prospeo has already
+    answered for: never both at once for one person."""
+    return "AND COALESCE(prospeo_state,'') NOT IN ('','retry') " if prospeo.coming() else ""
+
+
+# 2.9: never ask Prospeo about someone Icypeas is still looking up or already found (an answer on its way is paid for)
+PRO_WAITING = "COALESCE(prospeo_state,'') IN ('','retry') AND COALESCE(icy_state,'') NOT IN ('asked','found')"
+
+
+def _pro_tick(p, need, late=False):
+    """One Prospeo email lookup (up to PROSPEO_BATCH people, answered at once) for people Seamless had no usable email
+    for. Returns True while Prospeo still has work for this pull (so it isn't finished yet). A short wait (Prospeo's
+    rate limit) keeps the pull waiting; a longer pause (errors) lets it finish, and prospeo_late() asks later."""
+    pid = p["id"]
+    if need < 1 or p["stopping"] or (p["status"] != "running" and not late):
+        return False
+    ok, _why = prospeo.ready()
+    if not ok:
+        r = prospeo.status()
+        short = r["pause_reason"] and "slow down" in r["pause_reason"] and r["paused_until"] - NOW() <= 120
+        return bool(short) and bool(db.q1(f"SELECT 1 x FROM contacts WHERE pull_id=? AND {ICY_ELIGIBLE} AND "
+                                          f"{PRO_WAITING} LIMIT 1", (pid,)))
+    room = prospeo.room(pid)
+    if room is not None and room < 1:
+        for c in db.q(f"SELECT * FROM contacts WHERE pull_id=? AND {ICY_ELIGIBLE} AND "
+                      f"{PRO_WAITING}", (pid,)):
+            _pro_settle(c, "skipped", f"Prospeo not asked: this pull reached PROSPEO_MAX_CREDITS_PER_PULL "
+                                      f"({cfg.PROSPEO_MAX_CREDITS_PER_PULL}).")
+        return False
+    rows = db.q(f"SELECT * FROM contacts WHERE pull_id=? AND {ICY_ELIGIBLE} AND {PRO_WAITING} "
+                f"ORDER BY id LIMIT 300", (pid,))
+    n = max(1, min(cfg.PROSPEO_BATCH, 50, int(room) if room is not None else 50,
+                   need * 2 if p.get("mode") != "enrich" else 50))
+    batch = _pro_screen(pid, rows, n, p)
+    if batch:
+        res, stop = prospeo.enrich(batch, pid)
+        if stop == "later":
+            return True
+        for c in batch:
+            r = res.get(c["id"])
+            if not r:
+                continue
+            result, email, note = r
+            if result == "found" and email:
+                _apply_pro(c, email, note)
+            elif result == "error":
+                db.x("UPDATE contacts SET prospeo_state=?, prospeo_note=? WHERE id=?",
+                     ("retry" if (c.get("prospeo_state") or "") == "" else "error", (note or "")[:300], c["id"]))
+                if (c.get("prospeo_state") or "") == "retry":
+                    _pro_settle(c, "error", note)
+            else:
+                _pro_settle(c, result, note)
+        return prospeo.ready()[0]
+    return bool(db.q1(f"SELECT 1 x FROM contacts WHERE pull_id=? AND {ICY_ELIGIBLE} AND "
+                      f"{PRO_WAITING} LIMIT 1", (pid,)))
+
+
+def prospeo_late():
+    """2.9: people still waiting for Prospeo when a pull finished (Prospeo paused after errors, or out of credits and
+    topped up) are asked later by themselves, for ICYPEAS_LATE_DAYS (3) days. Never for pulls you stopped."""
+    if not cfg.ICYPEAS_LATE_DAYS or not prospeo.ready()[0]:
+        return False
+    since = NOW() - cfg.ICYPEAS_LATE_DAYS * 86400
+    for r in db.q(f"""SELECT p.id FROM pulls p WHERE p.status='done' AND p.finished_at>=? AND
+                     COALESCE(p.stop_reason,'') NOT LIKE 'Stopped by you%' AND EXISTS (SELECT 1 FROM contacts c WHERE
+                     c.pull_id=p.id AND c.state IN ('pkept','no_email','failed','done') AND
+                     COALESCE(c.prospeo_state,'') IN ('','retry') AND COALESCE(c.icy_state,'') NOT IN ('asked','found') AND (c.state!='done' OR c.email IS NULL OR c.email='' OR
+                     LOWER(COALESCE(c.email_status,''))='invalid' OR c.dup_email=1)) ORDER BY p.finished_at LIMIT 5""",
+                  (since,)):
+        p = db.get_pull(r["id"])
+        need = p["target"] - counts(p["id"])["emails"]
+        if p.get("mode") == "enrich":
+            need = max(need, 1)
+        if _pro_tick(p, need, late=True):
+            return True
+    return False
+
+
+def _pro_screen(pid, rows, n, p=None):
+    """Free checks before asking Prospeo: enough details, not on do-not-pull, not asked in the last 90 days, and the
+    company doesn't already have as many people with an email as you asked for."""
+    block = memory.Blocklist()
+    batch = []
+    planned = collections.Counter()
+    cap = (p or {}).get("max_per_company") or 0
+    for c in rows:
+        if len(batch) >= n:
+            break
+        if cap and c["state"] != "pkept" and (p or {}).get("mode") != "enrich":
+            d = (CO.listed(pid, c["domain"]) if (p or {}).get("mode") == "companies" else None) or db.norm_domain(c["domain"])
+            if d:
+                have = db.q1(f"SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND (domain=? OR domain LIKE ?) AND "
+                             f"(state IN ('kept','queued','pkept','unconfirmed','timed_out') OR ({DELIVERABLE}))",
+                             (pid, d, "%." + d))["n"] + planned[d]
+                if have >= cap:
+                    _pro_settle(c, "skipped", "Not looked up in Prospeo: this company already has enough people.")
+                    continue
+                planned[d] += 1
+        if not prospeo.lookup_input(c):
+            _pro_settle(c, "skipped", "Not enough details for Prospeo (needs first + last name and company website, "
+                                      "or a LinkedIn profile).")
+            continue
+        why = block.reason(c["name"], c["company"], c["domain"], c["li_url"], c["row_email"])
+        if why:
+            _pro_settle(c, "skipped", why)
+            continue
+        keys = db.person_keys(c["name"], c["company"], c["li_url"], c["row_email"])
+        prev = prospeo.recently_asked(keys)
+        if prev and prev["result"] == "found" and prev["email"]:
+            _apply_pro(c, prev["email"], "Found by Prospeo earlier (no new charge).")
+            continue
+        if prev:
+            _pro_settle(c, prev["result"], "Asked Prospeo about this person recently: " + (prev["note"] or ""))
+            continue
+        batch.append(c)
+    return batch
+
+
+def _pro_settle(c, result, note):
+    """No Prospeo email for this person (a person found by Prospeo's search then has no email either)."""
+    db.x("UPDATE contacts SET prospeo_state=?, prospeo_note=?, state=CASE WHEN state='pkept' AND prospeo_pid IS NOT NULL "
+         "THEN 'no_email' ELSE state END, resolved_at=COALESCE(resolved_at, ?) WHERE id=?",
+         (result, (note or "")[:300], NOW(), c["id"]))
+    if c.get("state") == "pkept" and c.get("prospeo_pid"):
+        db.x("UPDATE contacts SET research_message=? WHERE id=?", ("Found by Prospeo's search: " + (note or ""), c["id"]))
+        memory.remember(db.person_keys(c["name"], c["company"], c["li_url"]), "pull", c["pull_id"], None, "no_email")
+
+
+def _apply_pro(c, email, note):
+    """Use an email Prospeo found for this person (unless it already belongs to someone else you have)."""
+    em = db.norm_email(email)
+    keys = db.person_keys(c["name"], c["company"], c["li_url"], c["row_email"])
+    owner = db.q1("SELECT pull_id, source FROM memory WHERE key=?", ("em:" + em,))
+    other = db.q1("SELECT id FROM contacts WHERE id!=? AND LOWER(email)=? AND state='done' AND dup_email=0 LIMIT 1",
+                  (c["id"], em))
+    if other or (owner and "em:" + em not in keys and owner["source"] in ("seamless", "pull")):
+        _pro_settle(c, "dup", "Prospeo's email already belongs to someone else you have, so it wasn't used.")
+        return
+    old = c["email"] if c["email"] and db.norm_email(c["email"]) != em else None
+    msg = ((c["research_message"] + " · ") if c["research_message"] else "") + "Email found by Prospeo."
+    db.x("""UPDATE contacts SET state='done', email=?, email_status='valid', email_source='prospeo', dup_email=0,
+            email_2=COALESCE(?, email_2), prospeo_state='found', prospeo_note=?, research_message=?,
+            resolved_at=COALESCE(resolved_at, ?) WHERE id=?""", (em, old, note, msg[:500], NOW(), c["id"]))
+    memory.remember(keys + ["em:" + em], "pull", c["pull_id"], None, "email")
+    memory.set_outcome(keys, "email")
+    guess.learn(c["first_name"], c["last_name"], em, c["domain"], "prospeo")
+
+
+def _pro_search_step(p, need):
+    """Company lists: Seamless has run out. One page of Prospeo's people search (25 people, 1 credit if it finds
+    anyone) for the companies that still have fewer people than you asked for. Their emails are looked up next
+    (_pro_tick). Off with the Accounts page switch."""
+    pid = p["id"]
+    if p.get("mode") != "companies" or p["stopping"] or need < 1:
+        return False
+    if not prospeo.search_ready()[0]:
+        return False
+    room = prospeo.room(pid)
+    if room is not None and room < 1:
+        return False
+    key = f"prospeo_search:{pid}"
+    st = db.get_meta(key) or {}
+    if st.get("done"):
+        return False
+    cap = p["max_per_company"] or 0
+    size = max(1, min(500, cfg.PROSPEO_SEARCH_COMPANIES))
+    if "queue" not in st:
+        short = [d for d in CO.ready_domains(pid) if not cap or _good_at(pid, d) < cap]
+        st = {"queue": [short[i:i + size] for i in range(0, len(short), size)], "i": 0, "page": 1, "pages": 0}
+    if st["i"] >= len(st["queue"]):
+        st["done"] = True
+        db.set_meta(key, st)
+        return False
+    batch = [d for d in st["queue"][st["i"]] if not cap or _good_at(pid, d) < cap]
+    if not batch:
+        st.update(i=st["i"] + 1, page=1)
+        db.set_meta(key, st)
+        return True
+    f = p["filters"]
+    titles = list(((f.get("jobTitle") or {}).get("in")) or [])
+    title_out = list(((f.get("jobTitle") or {}).get("out")) or [])
+    countries = list(((f.get("contactCountry") or {}).get("in")) or [])
+    results, more, cost, stop = prospeo.find_people(batch, titles, title_out, countries, st.get("page", 1), pid)
+    if stop == "later":
+        db.set_meta(key, st)
+        return True
+    if stop:
+        st.update(done=True, stopped=stop)
+        db.set_meta(key, st)
+        db.update_pull(pid, error=f"Prospeo search stopped: {stop}")
+        return False
+    _pro_take(p, results, cap)
+    st["pages"] = st.get("pages", 0) + 1
+    if not more or st.get("page", 1) >= max(1, cfg.PROSPEO_SEARCH_MAX_PAGES):
+        st.update(i=st["i"] + 1, page=1)
+    else:
+        st["page"] = st.get("page", 1) + 1
+    db.set_meta(key, st)
+    return True
+
+
+def _pro_take(p, results, cap):
+    """People from a Prospeo search page worth an email lookup: at one of your companies that is still short, in your
+    countries, not excluded by your titles, not already pulled anywhere, not on do-not-pull. Most senior first, never
+    more per company than you asked for."""
+    pid = p["id"]
+    f = p["filters"]
+    rules = F.tool_excludes(f)
+    wanted = list(((f.get("contactCountry") or {}).get("in")) or [])
+    unwanted = list(((f.get("contactCountry") or {}).get("out")) or [])
+    block = memory.Blocklist()
+    page_keys = _pull_keys(pid)
+    cands = []
+    for res in results:
+        c = prospeo.read_result(res)
+        if not c:
+            continue
+        dom = CO.listed(pid, c["domain"])
+        if not dom or not icypeas.country_ok(c["country"], wanted, unwanted):
+            continue
+        if db.q1("SELECT 1 x FROM contacts WHERE prospeo_pid=? LIMIT 1", (c["prospeo_pid"],)):
+            continue                                     # already found by an earlier search
+        c.update(row_email="", seniority="", department="", listed=dom)
+        if not c["company"]:
+            c["company"] = db.q1("SELECT name FROM pull_companies WHERE pull_id=? AND domain=?", (pid, dom))["name"] or dom
+        keys = db.person_keys(c["name"], c["company"], c["li_url"])
+        if not keys or page_keys & set(keys) or memory.find(keys):
+            continue
+        if block.reason(c["name"], c["company"], c["domain"], c["li_url"], None) or _tool_exclude(c, rules):
+            continue
+        page_keys.update(keys)
+        cands.append(c)
+    cands.sort(key=lambda c: guess.seniority_rank(c["seniority"], c["title"]))
+    kept = 0
+    now = NOW()
+    for c in cands:
+        if cap and _good_at(pid, c["listed"]) >= cap:
+            continue
+        db.x("""INSERT INTO contacts(pull_id,state,name,first_name,last_name,title,company,domain,li_url,country,
+                prospeo_pid,research_message,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+             (pid, "pkept", c["name"], c["first_name"], c["last_name"], c["title"], c["company"], c["domain"],
+              c["li_url"], c["country"], c["prospeo_pid"], "Seamless didn't have this person; found by Prospeo's search.",
+              now))
+        kept += 1
+    return kept
+
+
 ENRICH_COLS = {
     "first_name": ("first_name", "firstname", "first", "given_name"),
     "last_name": ("last_name", "lastname", "last", "surname", "family_name"),
@@ -2001,6 +2269,7 @@ def enrich_check(header, rows, mapping=None):
             "mapping": mapping, "rows": len(people), "counts": dict(st),
             "seamless_max": st["lookup"], "seamless_on": cfg.ENRICH_USE_SEAMLESS,
             "icypeas_ready": icypeas.ready()[0], "icypeas_why": icypeas.ready()[1],
+            "prospeo_ready": prospeo.ready()[0], "prospeo_why": prospeo.ready()[1],
             "guessing_ready": verifier.ready()[0],
             "default_max_credits": math.ceil(st["lookup"] * cfg.ENRICH_DEFAULT_MAX_CREDITS) if st["lookup"] else 0,
             "sample": [{k: c[k] for k in ("name", "company", "domain", "li_url", "title")} for c in people[:5]]}
@@ -2125,7 +2394,7 @@ def enrich_rows(pid):
     return header, out
 
 
-SOURCE_LABEL = {"seamless": "seamless", "icypeas": "icypeas (verified)", "prospeo": "prospeo (verified, before 2.5)",
+SOURCE_LABEL = {"seamless": "seamless", "icypeas": "icypeas (verified)", "prospeo": "prospeo (verified)",
                 "guessed": "guessed (MillionVerifier: valid)",
                 "already": "already had"}
 

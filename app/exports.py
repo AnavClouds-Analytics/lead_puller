@@ -34,7 +34,7 @@ COLUMNS = [
         and c.get("guess_how") == "probe" else
         "icypeas search (verified)" if c.get("email_source") == "icypeas" and c.get("icy_search") else
         {"guessed": "guessed (MillionVerifier: valid)", "seamless": "seamless", "icypeas": "icypeas (verified)",
-         "prospeo": "prospeo (verified, before 2.5)", "already": "already had"}.get(c.get("email_source") or "", ""))),
+         "prospeo": "prospeo (verified)", "already": "already had"}.get(c.get("email_source") or "", ""))),
     ("signal", "Signal", lambda c: c.get("signal") or ""),
     # 2.8.1: always at the end of the AnavMail CSV, so AnavMail 2.1+ doesn't pay MillionVerifier again for a guessed
     # email checked here in the last few days (older AnavMail versions keep them as ordinary extra columns)

@@ -347,7 +347,7 @@ def test_new_settings_have_defaults():
 def test_version_and_settings(env):
     client, fake, clock = env
     r = client.get("/api/settings").json()
-    assert r["version"].startswith("2.8")
+    assert r["version"] >= "2.8"
     assert "GUESS_WAIT_FOR_VERIFIER_MINUTES" in str(r["groups"]) and "VERIFIER_REFRESH_MINUTES" in str(r["groups"])
 
 

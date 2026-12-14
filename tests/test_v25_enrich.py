@@ -19,6 +19,8 @@ from tests.test_guessing import company_domains, start_list
 def icy_on(client):
     if os.environ.get("LP_TEST_ICYPEAS") != "1":
         add_icypeas(client)
+    if os.environ.get("LP_TEST_PROSPEO") == "1":           # 2.9: these test Icypeas, so Prospeo (asked first) is off
+        client.post("/api/prospeo", json={"enabled": False})
 
 
 def emails_by_source(pid):
@@ -309,7 +311,7 @@ def test_enrich_seamless_answer_for_a_different_person_is_not_used(env):
     run(client, pid)
     c = db.q1("SELECT * FROM contacts WHERE pull_id=? AND first_name=? AND last_name=? AND domain=?",
               (pid, target["first"], target["last"], target["domain"]))
-    if c["email_source"] in ("guessed", "icypeas"):          # found by its format or by Icypeas instead
+    if c["email_source"] in ("guessed", "icypeas", "prospeo"):          # found by its format or by Icypeas instead
         assert c["email"] == target["email"]
         assert "different person" in (c["research_message"] or "") or c["email_source"] == "guessed"
     else:

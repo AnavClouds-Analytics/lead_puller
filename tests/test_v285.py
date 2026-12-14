@@ -18,7 +18,7 @@ def test_new_defaults(env, monkeypatch):
     client, fake, clock = env
     flat = {r["key"]: r["value"] for g in client.get("/api/settings").json()["groups"] for r in g["rows"]}
     assert flat["GUESS_PROBE"] == "0" and flat["GUESS_MIN_CHECKS_LEFT"] == "5000"
-    assert APP_VERSION == "2.8.5"
+    assert APP_VERSION >= "2.8.5"
 
 
 def test_env_still_wins(env, monkeypatch):

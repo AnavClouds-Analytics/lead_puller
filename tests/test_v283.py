@@ -289,7 +289,7 @@ def test_research_error_after_charging_still_counted_once(env):
 def test_version_and_settings_page(env):
     client, fake, clock = env
     r = client.get("/api/settings").json()
-    assert r["version"].startswith("2.8.")
+    assert r["version"] >= "2.8."
     assert "Seamless charges" in str(r["groups"]) and "SEAMLESS_TEST_BATCH" in str(r["groups"])
 
 

@@ -1,10 +1,39 @@
-# Lead Puller 2.8.2
+# Lead Puller 2.9.0
 
 Pulls contacts in bulk from Seamless.AI for AnavMail, using Seamless's own filters. The tool's main job is to
 **never spend a credit it doesn't have to**. It is a fresh build that replaces Lead Puller 1.x. Your existing
 memory of everyone already paid for is copied over automatically (see "Moving from 1.x").
 
 One container, one process, one SQLite file. FastAPI + a background pull runner + a single-page UI.
+
+## New in 2.9: Prospeo is the second source (switches on the Accounts page)
+
+Order for each person: what you already have (free) → guess + MillionVerifier where the format is known →
+Seamless → **Prospeo** → Icypeas (if you switch it on).
+
+- **Email lookups.** People Seamless had no usable email for are looked up in Prospeo in batches of up to 50 (name +
+  company website, or LinkedIn). Answers come back at once. Only emails Prospeo marks VERIFIED, at the person's own
+  company website, are used. 1 credit per email found, 0 when there's none; the same person is never paid for twice
+  (Prospeo's own 90-day free re-lookup plus Lead Puller's memory). **Mobile numbers are never asked for**
+  (`enrich_mobile` is always false; a test fails if it ever isn't).
+- **Company search.** On company lists, companies still short when Seamless runs out are searched in Prospeo's
+  database with your job titles (and countries): 1 credit per page of up to 25 people, empty pages and repeats
+  within 30 days free. The people found then go through the email lookup above.
+- **Switches on the Accounts page**, not in `.env`: paste the key (checked with a free call; never saved if Prospeo
+  refuses it), **Use Prospeo** on/off, **Search companies where Seamless had nobody** on/off, Check balance (free),
+  Replace / Remove key.
+- **Limits** (in `.env`, defaults are fine): `PROSPEO_MAX_CREDITS_PER_PULL=300`, `PROSPEO_MIN_CREDITS_LEFT=20`.
+  Rate limits (429) are a short wait, errors are never used as an email, 3 errors in a row pause Prospeo for
+  30 minutes, "no credits" stops it cleanly.
+- **Icypeas** is switched off once on the first start of 2.9 (its key and history are kept; tick it back on from the
+  Accounts page if you want it as a third source). A Prospeo key saved before 2.5 is switched off with a note, never
+  used by itself.
+- Downloads mark these emails `prospeo (verified)`; the pull page has a Prospeo card; the top bar shows the
+  Prospeo credits left.
+
+### Upgrading to 2.9 (from 2.8.4 or 2.8.5)
+
+See `INSTALL-2.9.0.md`. No `.env` change is needed.
 
 ## 2.8.2: your list's signals go to AnavMail split up
 
@@ -367,10 +396,11 @@ Seamless charged each key.
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                       # 157 tests, ~90 s, against fake Seamless, MillionVerifier and Icypeas
+python -m pytest -q                       # ~300 tests, ~2 min, against fake Seamless, MillionVerifier, Icypeas and Prospeo
 FAKE_SEED=7 python -m pytest -q           # same tests on a differently shuffled fake
 LP_TEST_GUESSING=1 python -m pytest -q    # every test again with email guessing switched on
 LP_TEST_ICYPEAS=1 python -m pytest -q     # every test again with Icypeas switched on
+LP_TEST_PROSPEO=1 python -m pytest -q     # every test again with Prospeo switched on
 ```
 
 Or inside the container: `docker compose exec leadpuller python -m pytest -q`.

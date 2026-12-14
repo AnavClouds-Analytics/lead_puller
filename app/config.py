@@ -2,7 +2,7 @@
 .env and running `docker compose up -d` is all it takes. Nothing here needs a code change."""
 import os
 
-APP_VERSION = "2.8.5"
+APP_VERSION = "2.9.0"
 
 # (name, default, type, group, what it does). Order = order on the Settings page and in .env.example.
 SETTINGS = [
@@ -151,6 +151,25 @@ SETTINGS = [
     ("ICYPEAS_ACCOUNT_EMAIL", "", "str", "Icypeas (second source)",
      "Optional. Your Icypeas login email, only to read the credits left (also settable on the Accounts page)"),
     ("ICYPEAS_BASE_URL", "https://app.icypeas.com/api", "str", "Icypeas (second source)", "Icypeas API address"),
+
+    ("PROSPEO_MAX_CREDITS_PER_PULL", "300", "int", "Prospeo (second source)",
+     "2.9: most Prospeo credits one pull or enrichment may use (0 = no limit). The on/off switches for Prospeo and "
+     "its company search are on the Accounts page, not here"),
+    ("PROSPEO_MIN_CREDITS_LEFT", "20", "int", "Prospeo (second source)",
+     "Stop asking Prospeo when it has fewer credits left than this"),
+    ("PROSPEO_BATCH", "50", "int", "Prospeo (second source)", "People per email lookup call (Prospeo allows up to 50)"),
+    ("PROSPEO_SEARCH_COMPANIES", "50", "int", "Prospeo (second source)",
+     "Company lists: companies searched together in one Prospeo people search (up to 500)"),
+    ("PROSPEO_SEARCH_MAX_PAGES", "4", "int", "Prospeo (second source)",
+     "Pages (25 people each, 1 credit a page) read per group of companies before moving on"),
+    ("PROSPEO_SECONDS_BETWEEN_CALLS", "1", "float", "Prospeo (second source)",
+     "Pause between Prospeo calls of the same kind (its Starter plan allows 5 lookups and 1 search a second)"),
+    ("PROSPEO_TIMEOUT_SECONDS", "40", "int", "Prospeo (second source)", "Prospeo answer time limit per call"),
+    ("PROSPEO_ERRORS_PAUSE", "3", "int", "Prospeo (second source)",
+     "After this many Prospeo errors in a row, stop asking Prospeo for 30 minutes"),
+    ("PROSPEO_API_KEY", "", "secret", "Prospeo (second source)",
+     "Optional. The Prospeo key is normally added on the Accounts page; a key here is used when none is set there"),
+    ("PROSPEO_BASE_URL", "https://api.prospeo.io", "str", "Prospeo (second source)", "Prospeo API address"),
 
     ("ENRICH_MAX_ROWS", "5000", "int", "Enrich contacts",
      "2.3: largest file the Enrich contacts page accepts"),

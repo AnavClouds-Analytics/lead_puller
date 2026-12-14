@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from . import accounts, claude, companies, db, engine, exports, guess, icypeas, importer, memory, seamless, verifier
+from . import accounts, claude, companies, db, engine, exports, guess, icypeas, importer, memory, prospeo, seamless, verifier
 from . import filters as F
 from .config import APP_VERSION, cfg, shown_settings
 
@@ -25,12 +25,28 @@ async def lifespan(app):
     db.connect()
     importer.auto_import()
     accounts.sync_env_key()
+    _switch_icypeas_off_once()
     if not os.environ.get("DISABLE_WORKER"):
         _worker = engine.Worker()
         _worker.start()
     yield
     if _worker:
         _worker.stop()
+
+
+def _switch_icypeas_off_once():
+    """2.9: Prospeo is the second source now. On the first start of 2.9, Icypeas is switched off (its key and history
+    are kept; switch it back on from the Accounts page any time). Never again after that."""
+    if db.get_meta("icypeas_off_29"):
+        return
+    if db.q1("SELECT 1 x FROM icypeas WHERE id=1 AND enabled=1"):
+        icypeas.set_enabled(False)
+    # A Prospeo key saved before 2.5 (an older account) is never used by itself: it's switched off, with a note.
+    if db.q1("SELECT 1 x FROM prospeo WHERE id=1 AND api_key IS NOT NULL AND api_key<>''"):
+        db.x("UPDATE prospeo SET enabled=0, errors_in_row=0, paused_until=0, pause_reason=NULL, last_error=? WHERE id=1",
+             ("A Prospeo key from an earlier version of Lead Puller was found and switched off. If it's your current "
+              "Prospeo account, click Check balance and tick Use Prospeo; otherwise replace the key.",))
+    db.set_meta("icypeas_off_29", time.time())
 
 
 app = FastAPI(title="Lead Puller", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -43,7 +59,7 @@ def _err(status):
 
 
 for _exc in (engine.PullError, seamless.SeamlessError, claude.ClaudeError, verifier.VerifierError,
-             icypeas.IcypeasError, ValueError):
+             icypeas.IcypeasError, prospeo.ProspeoError, ValueError):
     app.add_exception_handler(_exc, _err(400))
 
 
@@ -117,7 +133,7 @@ def _overview():
             "shared_pools": _shared_pools(), "low": [a["name"] for a in accs if a["enabled"] and a["low"]],
             "people_pulled": db.q1("SELECT COUNT(*) n FROM contacts WHERE submitted_at IS NOT NULL OR "
                                    "email_source IN ('guessed','prospeo','icypeas')")["n"],
-            "verifier": verifier.status(), "icypeas": _icy_public(),
+            "verifier": verifier.status(), "icypeas": _icy_public(), "prospeo": _pro_public(),
             "seamless_saved": db.q1("SELECT COUNT(*) n FROM saved_contacts")["n"],
             "emails_in_memory": db.q1("SELECT COUNT(*) n FROM memory WHERE key LIKE 'em:%'")["n"]}
 
@@ -260,9 +276,26 @@ def _pull_out(pid):
                                      f"AND COALESCE(icy_state,'') IN ('','retry')", (pid,))["n"],
                     "ready": icypeas.ready()[0], "why_not": icypeas.ready()[1],
                     "cap": cfg.ICYPEAS_MAX_CREDITS_PER_PULL}
-    old_p = db.q1("SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND email_source='prospeo'", (pid,))["n"]
-    if old_p:
-        p["icypeas"]["old_prospeo"] = old_p           # emails found by Prospeo before 2.5 (kept, still downloadable)
+    pl = {r["result"]: (r["n"], r["c"]) for r in db.q("SELECT result, COUNT(*) n, COALESCE(SUM(cost),0) c FROM "
+                                                     "prospeo_log WHERE pull_id=? GROUP BY result", (pid,))}
+    p["prospeo"] = {"found": db.q1(f"SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND email_source='prospeo' AND "
+                                   f"{engine.DELIVERABLE}", (pid,))["n"],
+                    "asked": sum(v[0] for k, v in pl.items() if k not in ("search", "charge")),
+                    "lookup_credits": int(pl.get("charge", (0, 0))[1]),
+                    "search_people": db.q1("SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND prospeo_pid IS NOT NULL",
+                                           (pid,))["n"],
+                    "search_pages": pl.get("search", (0, 0))[0],
+                    "search_credits": int(pl.get("search", (0, 0))[1]),
+                    "search_found": db.q1(f"SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND prospeo_pid IS NOT NULL "
+                                          f"AND {engine.DELIVERABLE}", (pid,))["n"],
+                    "search_on": prospeo.status()["search_on"] and p.get("mode") == "companies",
+                    "search_stopped": (db.get_meta(f"prospeo_search:{pid}") or {}).get("stopped"),
+                    "credits": prospeo.spent(pid), "none": pl.get("none", (0, 0))[0] + pl.get("mismatch", (0, 0))[0],
+                    "waiting": db.q1(f"SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND {engine.ICY_ELIGIBLE} "
+                                     f"AND COALESCE(prospeo_state,'') IN ('','retry')", (pid,))["n"],
+                    "errors": db.q1("SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND prospeo_state='error'", (pid,))["n"],
+                    "ready": prospeo.ready()[0], "why_not": prospeo.ready()[1],
+                    "cap": cfg.PROSPEO_MAX_CREDITS_PER_PULL, "has_key": bool(prospeo.key())}
     if p.get("mode") == "enrich":
         p["enrich"] = {"rows": db.q1("SELECT COUNT(*) n FROM contacts WHERE pull_id=?", (pid,))["n"],
                        "already": db.q1("SELECT COUNT(*) n FROM contacts WHERE pull_id=? AND email_source='already'",
@@ -423,7 +456,8 @@ def stop_all():
 
 PEOPLE_COLS = """id, name, first_name, last_name, title, company, domain, li_url, country, city, size, industry, state,
                  skip_reason, skip_kind, email, email_status, phone, research_status, research_message, filled_free,
-                 dup_email, email_source, guess_note, icy_state, icy_note, icy_search"""
+                 dup_email, email_source, guess_note, icy_state, icy_note, icy_search,
+                 prospeo_state, prospeo_note, prospeo_pid"""
 PEOPLE_VIEWS = {
     "emails": "state='done' AND email IS NOT NULL AND email!='' AND LOWER(COALESCE(email_status,''))!='invalid' AND dup_email=0",
     "no_email": "(email IS NULL OR email='') AND (state IN ('no_email','failed','timed_out','unconfirmed') OR "
@@ -625,6 +659,40 @@ async def icypeas_set(request: Request):
 def icypeas_delete():
     icypeas.remove_key()
     return _icy_public()
+
+
+# ---------------------------------------------------------------- 2.9: Prospeo (second source)
+def _pro_public():
+    st = prospeo.status()
+    st["samples"] = {k: {"at": v.get("at"), "http": v.get("http"), "body": v.get("body")}
+                     for k, v in (st.get("samples") or {}).items()}
+    return st
+
+
+@app.get("/api/prospeo", dependencies=AUTH)
+def prospeo_status():
+    return _pro_public()
+
+
+@app.post("/api/prospeo", dependencies=AUTH)
+async def prospeo_set(request: Request):
+    """Paste the key (checked with a free call first), and the two switches: Prospeo on/off, company search on/off."""
+    b = await request.json()
+    if b.get("api_key"):
+        prospeo.set_key(b["api_key"])
+    if "enabled" in b:
+        prospeo.set_enabled(bool(b["enabled"]))
+    if "search_on" in b:
+        prospeo.set_search(bool(b["search_on"]))
+    if b.get("check"):
+        prospeo.refresh_credits()
+    return _pro_public()
+
+
+@app.delete("/api/prospeo", dependencies=AUTH)
+def prospeo_delete():
+    prospeo.remove_key()
+    return _pro_public()
 
 
 # ---------------------------------------------------------------- 2.3: Enrich contacts

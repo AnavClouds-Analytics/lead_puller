@@ -18,6 +18,8 @@ TITLES = {"jobTitle": {"in": ["CTO", "VP Engineering", "Head of IT", "Director o
 def on(client):
     if os.environ.get("LP_TEST_ICYPEAS") != "1":
         add_icypeas(client)
+    if os.environ.get("LP_TEST_PROSPEO") == "1":           # 2.9: these test Icypeas, so Prospeo (asked first) is off
+        client.post("/api/prospeo", json={"enabled": False})
 
 
 def no_seamless_emails(fake):
@@ -179,6 +181,7 @@ def test_bad_key_is_never_saved_and_credits_show_with_email(env):
 def test_key_from_env(env, monkeypatch):
     client, fake, clock = env
     client.delete("/api/icypeas")
+    client.post("/api/prospeo", json={"enabled": False})   # 2.9: this checks Icypeas, asked after Prospeo
     monkeypatch.setenv("ICYPEAS_API_KEY", "icy-key-4b2e9a")
     st = client.get("/api/icypeas").json()
     assert st["has_key"] and st["from_env"]
@@ -412,7 +415,7 @@ def test_companies_older_than_the_window_come_back(env, monkeypatch):
 # ================================================================ the bottom line
 def test_2_5_gets_more_emails_for_the_same_seamless_credits(env, monkeypatch, tmp_path):
     client, fake, clock = env
-    if os.environ.get("LP_TEST_ICYPEAS") == "1":
+    if os.environ.get("LP_TEST_ICYPEAS") == "1" or os.environ.get("LP_TEST_PROSPEO") == "1":
         pytest.skip("compares with Icypeas off")
     pid0 = start(client, US, target=120, max_credits=400)
     run(client, pid0)
