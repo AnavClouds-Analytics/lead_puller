@@ -15,7 +15,9 @@ ENV = {"APP_PASSWORD": "test-pass-123", "COOKIE_SECURE": "0", "POLL_SECONDS": "0
        "ANTHROPIC_API_KEY": "claude-key", "SEAMLESS_API_KEY": "", "LATE_POLL_MINUTES": "0",
        "EXPECTED_EMAIL_RATE": "80", "MAX_PER_COMPANY": "0", "SYNC_SEAMLESS_SAVED": "1",
        "ICYPEAS_SECONDS_BETWEEN_CALLS": "0", "ICYPEAS_POLL_SECONDS": "0", "ICYPEAS_READS_PER_MINUTE": "100000",
-       "COMPANY_SKIP_DAYS": "0"}
+       "COMPANY_SKIP_DAYS": "0",
+       # tests written before 2.8.5 check probing and the 200-check floor; test_v285 checks the new defaults
+       "GUESS_PROBE": "1", "GUESS_MIN_CHECKS_LEFT": "200"}
 
 
 class Clock:

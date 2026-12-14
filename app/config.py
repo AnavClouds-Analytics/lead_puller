@@ -2,7 +2,7 @@
 .env and running `docker compose up -d` is all it takes. Nothing here needs a code change."""
 import os
 
-APP_VERSION = "2.8.4"
+APP_VERSION = "2.8.5"
 
 # (name, default, type, group, what it does). Order = order on the Settings page and in .env.example.
 SETTINGS = [
@@ -69,10 +69,10 @@ SETTINGS = [
     ("EMAIL_GUESSING", "1", "bool", "Email guessing",
      "Before paying Seamless for a person, guess their email from their company's known format and check it with "
      "MillionVerifier; only a \"valid\" answer is used, anything else is paid for in Seamless as usual (0 = off)"),
-    ("GUESS_PROBE", "1", "bool", "Email guessing",
+    ("GUESS_PROBE", "0", "bool", "Email guessing",
      "2.2: at a company whose email format isn't known yet, try the common full-name formats (first.last@, "
      "firstlast@, first_last@) with MillionVerifier before paying Seamless to learn it (0 = always pay for the first "
-     "person, as in 2.1)"),
+     "person, as in 2.1). 2.8.5: off by default; it cost about 7-11 MillionVerifier checks for every email it found"),
     ("GUESS_PROBE_FORMATS", "3", "int", "Email guessing", "How many of those formats to try for that first person (1-3)"),
     ("GUESS_PROBE_LEARN_MIN", "20", "int", "Email guessing",
      "2.6: once this many companies' formats are known, the common formats are tried in the order that's most often "
@@ -83,8 +83,9 @@ SETTINGS = [
      "2.2: never guess at companies bigger than this many employees (more people share a name there); 0 = no limit"),
     ("GUESS_MAX_CHECKS_PER_PERSON", "2", "int", "Email guessing",
      "Most MillionVerifier checks for one person before paying Seamless (a 2nd only when the company uses two formats)"),
-    ("GUESS_MIN_CHECKS_LEFT", "200", "int", "Email guessing",
-     "Stop guessing (and pay Seamless as usual) when MillionVerifier has fewer checks left than this"),
+    ("GUESS_MIN_CHECKS_LEFT", "5000", "int", "Email guessing",
+     "Stop guessing (and pay Seamless as usual) when MillionVerifier has fewer checks left than this. 2.8.5: 5000 by "
+     "default, so guessing never uses up the checks AnavMail needs for every new lead (same MillionVerifier key)"),
     ("GUESS_STOP_BELOW_RATE", "40", "int", "Email guessing",
      "Stop guessing at a company once fewer than this % of its guesses came back valid (after 3 guesses)"),
     ("GUESS_INITIAL_FORMATS", "0", "bool", "Email guessing",

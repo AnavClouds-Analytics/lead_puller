@@ -345,7 +345,7 @@ def test_2_2_uses_fewer_credits_per_email_than_2_1(env, monkeypatch, tmp_path):
     client, fake0, clock = env
     doms = company_domains(fake0, 80, min_people=2)
     res = {}
-    for name, rules in (("2.1", OLD_RULES), ("2.2", {})):
+    for name, rules in (("2.1", OLD_RULES), ("2.2", {"GUESS_PROBE": "1"})):   # 2.8.5: probing is off by default
         for k in OLD_RULES:
             monkeypatch.delenv(k, raising=False)
         for k, v in rules.items():
